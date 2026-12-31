@@ -7,8 +7,11 @@ const MAX_RETRY_AFTER_MS = 2000;
 const OTHER_MODEL_CAN_HELP = new Set(['queue_full', 'queue_timeout', 'model_unavailable']);
 
 /** How long to wait before calling the same model again, or undefined to give up on it. */
-export function retryDelay(error: unknown, retries: number): number | undefined {
-  if (retries > 0 || !(error instanceof ProviderError)) return undefined;
+export function retryDelay(error: unknown, retries: number, servers: number): number | undefined {
+  if (retries > 0) return undefined;
+  // The chosen server was paused at the last moment. Another one may be fine.
+  if (servers > 1 && error instanceof GatewayError && error.code === 'model_unavailable') return 0;
+  if (!(error instanceof ProviderError)) return undefined;
   if (error.type === 'server_error' || error.type === 'connection') return 100 + Math.random() * 300;
   if (error.type === 'rate_limited' && error.retryAfter) {
     const ms = Number(error.retryAfter) * 1000;

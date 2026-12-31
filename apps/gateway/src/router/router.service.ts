@@ -3,6 +3,7 @@ import { CONFIG, type Config } from '../config.js';
 import type { ModelEntity } from '../db/entities.js';
 import type { ChatRequest } from '../providers/provider.js';
 import { SettingsService } from '../settings/settings.service.js';
+import { estimateTokens, HARD_SCORE, scoreRequest } from './score.js';
 
 export interface Route {
   /** Tried in order. */
@@ -10,7 +11,7 @@ export interface Route {
   reason: string;
 }
 
-/** Picks the models for a request. Scoring by difficulty replaces the fixed order in week 4. */
+/** Picks the models for a request, and says why. */
 @Injectable()
 export class RouterService {
   constructor(
@@ -33,14 +34,17 @@ export class RouterService {
     if (models.length === 0) throw new NotFoundException('No model for "auto" exists and is turned on');
     const able = models.filter((model) => canHandle(model, req));
     if (able.length === 0) throw new BadRequestException('No model for "auto" supports this request\'s tools or length');
-    const reason = able[0].name === this.config.defaultModel ? 'auto: default model' : 'auto: default model skipped';
-    return { models: able, reason };
+
+    // Models of the right size first. Within a size, and after it, the configured order stays.
+    const { score, reason } = scoreRequest(req);
+    const tier = score >= HARD_SCORE ? 'large' : 'small';
+    const ordered = [...able.filter((model) => model.tier === tier), ...able.filter((model) => model.tier !== tier)];
+    return { models: ordered, reason };
   }
 }
 
-/** Tokens are estimated at 4 bytes each. The model itself makes the final decision on length. */
+/** The model itself makes the final decision on length. */
 function canHandle(model: ModelEntity, req: ChatRequest): boolean {
   if (Array.isArray(req.tools) && req.tools.length > 0 && !model.supportsTools) return false;
-  const promptTokens = Buffer.byteLength(JSON.stringify(req.messages)) / 4;
-  return promptTokens + req.max_tokens <= model.contextLimit;
+  return estimateTokens(req.messages) + req.max_tokens <= model.contextLimit;
 }

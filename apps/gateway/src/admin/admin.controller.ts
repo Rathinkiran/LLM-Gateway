@@ -17,6 +17,7 @@ import { IsNull, DataSource } from 'typeorm';
 import { AdminGuard } from '../auth/admin.guard.js';
 import { newApiKey } from '../auth/api-key.js';
 import { ApiKeyEntity, AppEntity, ModelEntity } from '../db/entities.js';
+import { serversOf } from '../balancing/balancer.service.js';
 import { BreakerService } from '../reliability/breaker.service.js';
 import { optionalBoolean, optionalDate, optionalNumber, readObject } from './read-body.js';
 
@@ -79,13 +80,23 @@ export class AdminController {
     return { id, enabled };
   }
 
-  /** Models with their IDs, needed to turn one on or off, and whether each is paused after failures. */
+  /** Models with their IDs, needed to turn one on or off, and whether each server is paused after failures. */
   @Get('models')
   async models() {
-    const models: { id: string }[] = await this.db.query(
-      'SELECT id, name, provider, tier, max_slots, enabled FROM models ORDER BY name',
+    const models = await this.db.getRepository(ModelEntity).find({ order: { name: 'ASC' } });
+    return Promise.all(
+      models.map(async (model) => ({
+        id: model.id,
+        name: model.name,
+        provider: model.provider,
+        tier: model.tier,
+        max_slots: model.maxSlots,
+        enabled: model.enabled,
+        servers: await Promise.all(
+          serversOf(model).map(async (server) => ({ url: server.url, breaker: await this.breaker.state(server) })),
+        ),
+      })),
     );
-    return Promise.all(models.map(async (model) => ({ ...model, breaker: await this.breaker.state(model.id) })));
   }
 
   @Get('usage')
@@ -100,6 +111,7 @@ export class AdminController {
               m.name AS model,
               count(*)::int AS requests,
               (count(*) FILTER (WHERE r.status = 'error'))::int AS errors,
+              (count(*) FILTER (WHERE r.cache_hit))::int AS cache_hits,
               sum(r.input_tokens)::float8 AS input_tokens,
               sum(r.output_tokens)::float8 AS output_tokens,
               sum(r.estimated_cost)::float8 AS estimated_cost

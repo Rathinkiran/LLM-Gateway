@@ -8,7 +8,6 @@ export class AppEntity {
   @Column('integer', { name: 'tokens_per_min' }) tokensPerMin: number;
   /** USD. PostgreSQL returns numeric as a string. */
   @Column('numeric', { name: 'monthly_budget' }) monthlyBudget: string;
-  /** Used by the cache in week 4. */
   @Column('boolean', { name: 'cache_enabled', default: true }) cacheEnabled: boolean;
 }
 
@@ -33,9 +32,11 @@ export class ModelEntity {
   @Column('text', { name: 'upstream_name' }) upstreamName: string;
   @Column('text') provider: string;
   @Column('text') tier: string;
-  @Column('text', { name: 'base_url' }) baseUrl: string;
+  /** Servers that run this model. Requests are spread over them. */
+  @Column('text', { name: 'base_urls', array: true }) baseUrls: string[];
   @Column('integer', { name: 'context_limit' }) contextLimit: number;
   @Column('boolean', { name: 'supports_tools' }) supportsTools: boolean;
+  /** Per server. */
   @Column('integer', { name: 'max_slots' }) maxSlots: number;
   /** USD per million tokens. PostgreSQL returns numeric as a string. */
   @Column('numeric', { name: 'input_price' }) inputPrice: string;
@@ -52,7 +53,8 @@ export class RequestEntity {
   /** Empty only for rows saved before apps existed. */
   @Column('uuid', { name: 'app_id', nullable: true }) appId: string | null;
   @Column('text', { name: 'prompt_hash' }) promptHash: string;
-  @Column('text') tier: string;
+  /** Empty if the request was refused before a model was picked. */
+  @Column('text', { nullable: true }) tier: string | null;
   @Column('text', { name: 'route_reason' }) routeReason: string;
   /** The model that gave the full answer. Empty if none did. */
   @Column('uuid', { name: 'final_model_id', nullable: true }) finalModelId: string | null;
@@ -75,6 +77,8 @@ export class AttemptEntity {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column('uuid', { name: 'request_id' }) requestId: string;
   @Column('uuid', { name: 'model_id' }) modelId: string;
+  /** The server that was called. */
+  @Column('text', { nullable: true }) server: string | null;
   @Column('integer', { name: 'attempt_no' }) attemptNo: number;
   @Column('text') status: Status;
   @Column('text', { name: 'error_type', nullable: true }) errorType: string | null;

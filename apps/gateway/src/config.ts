@@ -3,9 +3,9 @@ export interface Config {
   redisUrl: string;
   adminApiKey: string;
   port: number;
-  /** First choice for "auto". */
+  metricsPort: number;
+  /** With fallbackModels, the models "auto" can use. The router puts those of the right size first. */
   defaultModel: string;
-  /** Tried in this order when the default model cannot answer an "auto" request. */
   fallbackModels: string[];
   /** Longest time for a whole request, including the queue, retries and fallback. */
   requestDeadlineMs: number;
@@ -51,6 +51,7 @@ export function loadConfig(): Config {
     redisUrl: required('REDIS_URL'),
     adminApiKey: required('ADMIN_API_KEY'),
     port: positiveInt('PORT', 3000),
+    metricsPort: positiveInt('METRICS_PORT', 9464),
     defaultModel: process.env.DEFAULT_MODEL ?? 'fake-a',
     fallbackModels: (process.env.FALLBACK_MODELS ?? 'fake-b')
       .split(',')

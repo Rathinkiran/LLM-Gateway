@@ -21,6 +21,8 @@ export interface Behaviour {
   down: boolean;
   /** Answers this many calls with status 500, then goes back to the rates above. */
   failNext: number;
+  /** Sends broken JSON for this many calls. */
+  brokenJsonNext: number;
   /** Streaming only: pause before each word after the first. */
   chunkDelayMs: number;
   /** Streaming only: drops the connection after this many words. 0 never does. */
@@ -38,6 +40,7 @@ const HEALTHY: Behaviour = {
   omitUsage: false,
   down: false,
   failNext: 0,
+  brokenJsonNext: 0,
   chunkDelayMs: 0,
   dropAfterChunks: 0,
 };
@@ -58,6 +61,7 @@ const controlSchema = {
       omitUsage: { type: 'boolean' },
       down: { type: 'boolean' },
       failNext: { type: 'integer', minimum: 0 },
+      brokenJsonNext: { type: 'integer', minimum: 0 },
       chunkDelayMs: { type: 'integer', minimum: 0 },
       dropAfterChunks: { type: 'integer', minimum: 0 },
     },
@@ -134,6 +138,9 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     if (behaviour.failNext > 0) {
       behaviour.failNext--;
       outcome = '500';
+    } else if (behaviour.brokenJsonNext > 0) {
+      behaviour.brokenJsonNext--;
+      outcome = 'brokenJson';
     }
     const { delayMs, retryAfterSeconds, completionTokens: wantedTokens, omitUsage } = behaviour;
     const { chunkDelayMs, dropAfterChunks } = behaviour;

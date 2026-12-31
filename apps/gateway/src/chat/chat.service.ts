@@ -1,12 +1,16 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { AdmissionService } from '../admission/admission.service.js';
+import { BalancerService } from '../balancing/balancer.service.js';
+import { CacheService, type CacheOptions, type Flight } from '../cache/cache.service.js';
 import { CONFIG, type Config } from '../config.js';
 import type { AppEntity, ModelEntity } from '../db/entities.js';
 import { GatewayError } from '../gateway-error.js';
 import { costOf, maxCostOf, nanoToUsd, type Cost } from '../limits/cost.js';
 import { LimitsService, type Reservation } from '../limits/limits.service.js';
 import { LocalLimits } from '../limits/local-limits.js';
+import { MetricsService, type RequestMetrics } from '../metrics/metrics.service.js';
+import { joinChunks, splitIntoChunks } from '../providers/chunks.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
 import {
   ProviderError,
@@ -19,10 +23,22 @@ import { BreakerService } from '../reliability/breaker.service.js';
 import { breakerResult, retryDelay, shouldTryNextModel } from '../reliability/retry.js';
 import { RouterService } from '../router/router.service.js';
 import { pause } from '../timing.js';
-import { UsageService, type AttemptLog } from '../usage/usage.service.js';
+import { UsageService, type AttemptLog, type RequestLog } from '../usage/usage.service.js';
+import { repairRequest, wasCutOff, type AnswerCheck } from '../validation/json-check.js';
 import type { ParsedRequest } from './parse-chat-request.js';
 
 const NOTHING: Cost = { tokens: 0, nanoUsd: 0 };
+
+const EMPTY_LOG = {
+  tier: null,
+  finalModelId: null,
+  cacheHit: false,
+  inputTokens: 0,
+  outputTokens: 0,
+  estimatedCost: '0',
+  latencyMs: 0,
+  firstTokenMs: null,
+} satisfies Partial<RequestLog>;
 
 /** Failures where the model did no work, so nothing is charged. After any other, the real cost is unknown. */
 const FREE = new Set<string>([
@@ -38,6 +54,21 @@ export interface AnsweredBy {
   model: string;
   /** True if this was not the first choice. */
   fallback: boolean;
+  /** "skip" if this request must not use the cache, or Redis is down. */
+  cache: 'hit' | 'miss' | 'skip';
+}
+
+/** A complete, checked answer. */
+interface Answer {
+  model: Pick<ModelEntity, 'id' | 'name' | 'tier'>;
+  response: ChatResponse;
+  /** Already sent to the app, piece by piece. */
+  sent: boolean;
+}
+
+interface Failure {
+  model: string;
+  reason: string;
 }
 
 /** Receives a streamed reply. start() is called once, just before the first chunk. */
@@ -51,18 +82,25 @@ interface Run {
   app: AppEntity;
   requestId: string;
   req: ChatRequest;
+  check?: AnswerCheck;
   models: ModelEntity[];
   startedAt: number;
   /** Aborts when the app disconnects or the deadline passes. */
   signal: AbortSignal;
   sink?: StreamSink;
+  cache: AnsweredBy['cache'];
   /** The app has received part of an answer, so no other model may take over. */
   streaming: boolean;
   firstTokenMs: number | null;
-  reservations: number;
+  /** The request already counts towards the app's request limit. */
+  counted: boolean;
+  /** A retry avoids this server if the model has others. */
+  lastServerId?: string;
+  calls: number;
   localNano: number;
   spentNano: number;
   attempts: AttemptLog[];
+  failures: Failure[];
 }
 
 @Injectable()
@@ -73,8 +111,11 @@ export class ChatService {
     private readonly limits: LimitsService,
     private readonly localLimits: LocalLimits,
     private readonly admission: AdmissionService,
+    private readonly balancer: BalancerService,
     private readonly breaker: BreakerService,
+    private readonly cache: CacheService,
     private readonly usage: UsageService,
+    private readonly metrics: MetricsService,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -82,14 +123,12 @@ export class ChatService {
   async answer(
     app: AppEntity,
     requestId: string,
-    { req, includeUsage }: ParsedRequest,
+    { req, includeUsage, check }: ParsedRequest,
+    cacheOptions: CacheOptions,
     disconnected: AbortSignal,
     sink?: StreamSink,
   ): Promise<{ by: AnsweredBy; response?: ChatResponse }> {
-    const startedAt = performance.now();
     const createdAt = new Date();
-    const { models, reason } = await this.router.route(req);
-
     const deadline = new AbortController();
     const deadlineTimer = setTimeout(
       () => deadline.abort(new GatewayError(504, 'deadline_exceeded', 'No model finished in time')),
@@ -99,110 +138,204 @@ export class ChatService {
       app,
       requestId,
       req,
-      models,
-      startedAt,
+      check,
+      models: [],
+      startedAt: performance.now(),
       signal: AbortSignal.any([disconnected, deadline.signal]),
       sink: sink && (includeUsage ? sink : withoutUsage(sink)),
+      cache: 'skip',
       streaming: false,
       firstTokenMs: null,
-      reservations: 0,
+      counted: false,
+      calls: 0,
       localNano: 0,
       spentNano: 0,
       attempts: [],
+      failures: [],
     };
 
-    const failures: string[] = [];
-    let result: { model: ModelEntity; response?: ChatResponse; usage?: ChatResponse['usage'] } | undefined;
-    let errorType: string | null = null;
+    let reason = 'not routed';
+    let answer: Answer | undefined;
+    let failure: unknown;
     try {
-      result = await this.tryModels(run, failures);
-      return { by: answeredBy(run, result.model), response: result.response };
+      ({ models: run.models, reason } = await this.router.route(req));
+      answer = await this.cachedOrNew(run, this.cache.keyFor(app, req, cacheOptions));
+      const by = answeredBy(run, answer.model.name);
+      if (!run.sink) return { by, response: answer.response };
+      if (!answer.sent) await this.sendWhole(run, by, answer.response);
+      return { by };
     } catch (error) {
-      errorType = errorTypeOf(error);
+      failure = error;
       throw error;
     } finally {
       clearTimeout(deadlineTimer);
-      const saved = this.usage.record(
-        {
-          id: requestId,
-          appId: app.id,
-          promptHash: createHash('sha256').update(JSON.stringify(req.messages)).digest('hex'),
-          tier: (result?.model ?? models[0]).tier,
-          routeReason: [reason, ...failures].join('; '),
-          finalModelId: result?.model.id ?? null,
-          cacheHit: false,
-          status: result ? 'success' : 'error',
-          errorType,
-          inputTokens: result?.usage?.prompt_tokens ?? 0,
-          outputTokens: result?.usage?.completion_tokens ?? 0,
-          estimatedCost: nanoToUsd(run.spentNano),
-          latencyMs: msSince(startedAt),
-          firstTokenMs: run.firstTokenMs,
-          createdAt,
-        },
-        run.attempts,
-      );
-      if (run.localNano > 0) {
-        void saved.then((ok) => ok && this.localLimits.saved(app.id, run.localNano));
-      }
+      this.record(run, reason, createdAt, failure === undefined ? answer : undefined, failure);
     }
   }
 
-  /** Tries each model in order, with at most one retry each, until one answers. */
-  private async tryModels(run: Run, failures: string[]) {
+  /** Saves a request that was refused before it could be read. */
+  recordInvalid(app: AppEntity, requestId: string, body: unknown): void {
+    void this.usage.record(
+      {
+        ...EMPTY_LOG,
+        id: requestId,
+        appId: app.id,
+        promptHash: hash(body),
+        routeReason: 'not routed',
+        status: 'error',
+        errorType: 'invalid_request',
+        createdAt: new Date(),
+      },
+      [],
+    );
+    this.metrics.request({ app: app.name, status: 'refused', cache: 'skip', seconds: 0, costUsd: 0, calls: [] });
+  }
+
+  /** Uses a saved answer if there is one. Of several identical requests at once, only one asks a model. */
+  private async cachedOrNew(run: Run, cacheKey: string | undefined): Promise<Answer> {
+    if (!cacheKey) return this.tryModels(run);
+
+    // A saved answer is free, but the request still counts towards the request limit.
+    const admission = await this.limits.reserve(run.app, `${run.requestId}:cache`, NOTHING, true);
+    await this.limits.settle(admission, NOTHING);
+    run.counted = true;
+
+    let flight: Flight | undefined;
+    try {
+      const found = await this.cache.find(cacheKey, run.requestId, run.signal);
+      if (found.saved) {
+        run.cache = 'hit';
+        const { modelId, tier, response } = found.saved;
+        return { model: { id: modelId, name: response.model, tier }, response, sent: false };
+      }
+      flight = found.flight;
+      if (flight) run.cache = 'miss';
+      const answer = await this.tryModels(run);
+      await flight?.store({ modelId: answer.model.id, tier: answer.model.tier, response: answer.response });
+      return answer;
+    } finally {
+      await flight?.end();
+    }
+  }
+
+  private record(run: Run, reason: string, createdAt: Date, answer: Answer | undefined, failure: unknown): void {
+    const { app, attempts, failures } = run;
+    const hit = run.cache === 'hit';
+    const usage = hit ? undefined : answer?.response.usage;
+    const latencyMs = msSince(run.startedAt);
+    const saved = this.usage.record(
+      {
+        id: run.requestId,
+        appId: app.id,
+        promptHash: hash(run.req.messages),
+        tier: (answer?.model ?? run.models[0])?.tier ?? null,
+        routeReason: [reason, ...failures.map(({ model, reason }) => `${model} failed: ${reason}`)].join('; '),
+        finalModelId: answer?.model.id ?? null,
+        cacheHit: hit,
+        status: answer ? 'success' : 'error',
+        errorType: answer ? null : errorTypeOf(failure),
+        inputTokens: usage?.prompt_tokens ?? 0,
+        outputTokens: usage?.completion_tokens ?? 0,
+        estimatedCost: nanoToUsd(run.spentNano),
+        latencyMs,
+        firstTokenMs: run.firstTokenMs,
+        createdAt,
+      },
+      attempts,
+    );
+    if (run.localNano > 0) {
+      void saved.then((ok) => ok && this.localLimits.saved(app.id, run.localNano));
+    }
+
+    const nameOf = (id: string) => run.models.find((model) => model.id === id)!.name;
+    this.metrics.request({
+      app: app.name,
+      model: answer?.model.name,
+      status: answer ? 'success' : statusOf(failure),
+      cache: run.cache,
+      seconds: latencyMs / 1000,
+      firstTokenSeconds: run.firstTokenMs === null ? undefined : run.firstTokenMs / 1000,
+      costUsd: run.spentNano / 1e9,
+      calls: attempts.map((attempt) => ({
+        model: nameOf(attempt.modelId),
+        result: attempt.errorType ?? 'success',
+        inputTokens: attempt.inputTokens,
+        outputTokens: attempt.outputTokens,
+      })),
+      fallback: answer && failures.length > 0 ? { from: failures[0].model, reason: failures[0].reason } : undefined,
+    });
+  }
+
+  /** Tries each model in order until one gives a valid answer. Each gets at most one retry and one repair. */
+  private async tryModels(run: Run): Promise<Answer> {
     let lastError: unknown;
     let retryAfter = Infinity;
     for (const model of run.models) {
-      for (let retries = 0; ; retries++) {
+      let req = run.req;
+      let retries = 0;
+      run.lastServerId = undefined;
+      for (;;) {
         try {
-          return { model, ...(await this.callModel(run, model)) };
+          const { response, sent } = await this.callModel(run, model, req);
+          const problem = run.check?.(response);
+          if (!problem) return { model, response, sent };
+
+          Object.assign(run.attempts.at(-1)!, { status: 'error', errorType: 'invalid_format' });
+          const cutOff = wasCutOff(response);
+          const detail = cutOff ? 'it reached max_tokens first. Raise it, or turn off thinking' : problem;
+          lastError = new ProviderError('invalid_format', `${model.name} did not return the requested JSON: ${detail}`);
+          if (req !== run.req || cutOff) break;
+          req = repairRequest(run.req, response, problem);
         } catch (error) {
           if (run.streaming || !shouldTryNextModel(error)) throw error;
           run.signal.throwIfAborted();
           lastError = error;
-          const wait = retryDelay(error, retries);
+          const wait = retryDelay(error, retries++, model.baseUrls.length);
           if (wait === undefined || wait >= this.msLeft(run)) break;
           await pause(wait, run.signal);
         }
       }
       const wait = lastError instanceof GatewayError ? lastError.retryAfterSeconds : undefined;
       retryAfter = Math.min(retryAfter, wait ?? 1);
-      failures.push(`${model.name} failed: ${errorTypeOf(lastError)}`);
+      run.failures.push({ model: model.name, reason: errorTypeOf(lastError) });
     }
     // With a single model, its own error says more than "all models failed".
     if (run.models.length === 1) throw lastError;
     throw new GatewayError(503, 'all_models_failed', 'No model could answer this request right now', retryAfter);
   }
 
-  /** One call to one model: reserve, take a slot, call, then give back the slot and the unused reservation. */
-  private async callModel(run: Run, model: ModelEntity) {
-    // Checked before the queue, so nobody waits for a model that is known to be failing.
-    await this.breaker.check(model);
-    const callId = `${run.requestId}:${run.reservations}`;
-    const max = maxCostOf(model, run.req);
-    const reservation = await this.limits.reserve(run.app, callId, max, run.reservations === 0);
-    run.reservations++;
+  /** One call to one server: reserve, take a slot, call, then give back the slot and the unused reservation. */
+  private async callModel(run: Run, model: ModelEntity, req: ChatRequest) {
+    // Paused servers are left out before the queue, so nobody waits for one that is known to be failing.
+    const server = await this.balancer.pick(model, run.lastServerId);
+    run.lastServerId = server.id;
+    const callId = `${run.requestId}:${run.calls}`;
+    const max = maxCostOf(model, req);
+    const reservation = await this.limits.reserve(run.app, callId, max, !run.counted);
+    run.counted = true;
+    run.calls++;
 
     let used = NOTHING;
     try {
-      const release = await this.admission.acquire(model, callId, this.msLeft(run), run.signal);
+      const release = await this.admission.acquire(server, callId, this.msLeft(run), run.signal);
       try {
-        // Checked again, because the model may have failed while this request waited.
-        await this.breaker.check(model, callId);
-        const attempt = this.startAttempt(run, model);
+        // Checked again, because the server may have failed while this request waited.
+        await this.breaker.check(server, callId);
+        const attempt = this.startAttempt(run, model, server.url);
         const attemptStartedAt = performance.now();
         try {
-          const { response, usage } = await this.send(run, model);
+          const { response, sent } = await this.send(run, model, server.url, req);
+          const { usage } = response;
           attempt.status = 'success';
           attempt.inputTokens = usage?.prompt_tokens ?? 0;
           attempt.outputTokens = usage?.completion_tokens ?? 0;
           used = usage ? costOf(model, usage.prompt_tokens, usage.completion_tokens) : max;
-          await this.breaker.report(model, callId, 'success');
-          return { response, usage };
+          await this.breaker.report(server, callId, 'success');
+          return { response, sent };
         } catch (error) {
           attempt.errorType = errorTypeOf(error);
           if (run.streaming || !FREE.has(attempt.errorType)) used = max;
-          await this.breaker.report(model, callId, breakerResult(error));
+          await this.breaker.report(server, callId, breakerResult(error));
           throw error;
         } finally {
           attempt.latencyMs = msSince(attemptStartedAt);
@@ -215,8 +348,8 @@ export class ChatService {
     }
   }
 
-  private async send(run: Run, model: ModelEntity) {
-    const provider = this.providers.create(model);
+  private async send(run: Run, model: ModelEntity, url: string, req: ChatRequest) {
+    const provider = this.providers.create(model, url);
     const tooSlow = new AbortController();
     // A model that got less than its normal time because of the deadline is not at fault: the deadline fires first.
     const timer = setTimeout(
@@ -225,35 +358,43 @@ export class ChatService {
     );
     const signal = AbortSignal.any([run.signal, tooSlow.signal]);
     try {
-      if (!run.sink) {
-        const response = await provider.chat(run.req, signal);
-        return { response, usage: response.usage };
-      }
+      // JSON must be checked as a whole before any of it is sent, so it is never streamed from the model.
+      if (!run.sink || run.check) return { response: await provider.chat(req, signal), sent: false };
 
-      let usage: ChatResponse['usage'];
-      const held: ChatChunk[] = [];
-      for await (const chunk of provider.stream(run.req, signal)) {
-        usage = chunk.usage ?? usage;
-        held.push(chunk);
+      const chunks: ChatChunk[] = [];
+      let written = 0;
+      for await (const chunk of provider.stream(req, signal)) {
+        chunks.push(chunk);
         // Until there is real output, nothing is sent and another model can still take over.
         if (!run.streaming && !hasOutput(chunk)) continue;
         if (!run.streaming) {
           clearTimeout(timer);
-          run.streaming = true;
-          run.firstTokenMs = msSince(run.startedAt);
-          run.sink.start(answeredBy(run, model));
+          this.startStream(run, answeredBy(run, model.name));
         }
-        for (const ready of held.splice(0)) await run.sink.write(ready, run.signal);
+        for (; written < chunks.length; written++) await run.sink.write(chunks[written], run.signal);
       }
-      return { response: undefined, usage };
+      return { response: joinChunks(chunks), sent: true };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private startAttempt(run: Run, model: ModelEntity): AttemptLog {
+  private startStream(run: Run, by: AnsweredBy): void {
+    run.streaming = true;
+    run.firstTokenMs = msSince(run.startedAt);
+    run.sink!.start(by);
+  }
+
+  /** Streams an answer that is already complete, because it was saved or had to be checked first. */
+  private async sendWhole(run: Run, by: AnsweredBy, response: ChatResponse): Promise<void> {
+    this.startStream(run, by);
+    for (const chunk of splitIntoChunks(response)) await run.sink!.write(chunk, run.signal);
+  }
+
+  private startAttempt(run: Run, model: ModelEntity, server: string): AttemptLog {
     const attempt: AttemptLog = {
       modelId: model.id,
+      server,
       attemptNo: run.attempts.length + 1,
       status: 'error',
       errorType: null,
@@ -278,7 +419,13 @@ export class ChatService {
 }
 
 const msSince = (start: number) => Math.round(performance.now() - start);
-const answeredBy = (run: Run, model: ModelEntity) => ({ model: model.name, fallback: model !== run.models[0] });
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex');
+
+const answeredBy = (run: Run, model: string): AnsweredBy => ({
+  model,
+  fallback: run.failures.length > 0,
+  cache: run.cache,
+});
 
 /** True once a chunk carries text, thinking or a tool call, or ends the reply. The first chunk often has only a role. */
 function hasOutput(chunk: ChatChunk): boolean {
@@ -301,5 +448,12 @@ function withoutUsage(sink: StreamSink): StreamSink {
 function errorTypeOf(error: unknown): string {
   if (error instanceof ProviderError) return error.type;
   if (error instanceof GatewayError) return error.code;
+  if (error instanceof HttpException && error.getStatus() < 500) return 'invalid_request';
   return 'internal';
+}
+
+function statusOf(error: unknown): RequestMetrics['status'] {
+  if (errorTypeOf(error) === 'cancelled') return 'cancelled';
+  const refused = error instanceof HttpException && error.getStatus() < 500;
+  return refused || (error instanceof ProviderError && error.type === 'bad_request') ? 'refused' : 'error';
 }

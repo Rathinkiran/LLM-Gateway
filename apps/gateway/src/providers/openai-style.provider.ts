@@ -13,7 +13,10 @@ import {
 export class OpenAiStyleProvider implements ModelProvider {
   readonly name: string;
 
-  constructor(private readonly model: Pick<ModelEntity, 'name' | 'upstreamName' | 'baseUrl'>) {
+  constructor(
+    private readonly model: Pick<ModelEntity, 'name' | 'upstreamName'>,
+    private readonly url: string,
+  ) {
     this.name = model.name;
   }
 
@@ -55,7 +58,7 @@ export class OpenAiStyleProvider implements ModelProvider {
   /** Sends the request and turns any status other than 200 into a ProviderError. */
   private async send(req: ChatRequest, signal: AbortSignal): Promise<Dispatcher.ResponseData> {
     const res = await this.guard(signal, () =>
-      request(`${this.model.baseUrl}/v1/chat/completions`, {
+      request(`${this.url}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...req, model: this.model.upstreamName }),

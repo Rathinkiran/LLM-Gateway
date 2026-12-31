@@ -12,6 +12,7 @@ const PROVIDER_STATUS: Record<ProviderErrorType, number> = {
   auth: 502,
   model_not_found: 502,
   invalid_response: 502,
+  invalid_format: 502,
 };
 
 const logger = new Logger('Errors');

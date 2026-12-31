@@ -43,7 +43,9 @@ export type ProviderErrorType =
   | 'bad_request'
   | 'auth'
   | 'model_not_found'
-  | 'invalid_response';
+  | 'invalid_response'
+  /** The app asked for JSON, and the answer does not match it. */
+  | 'invalid_format';
 
 /** Every way a model call can fail, so retry rules can switch on `type` instead of parsing messages. */
 export class ProviderError extends Error {

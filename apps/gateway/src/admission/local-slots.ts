@@ -1,11 +1,11 @@
 /** Slots of one gateway, for when Redis is down. Behaves like the ACQUIRE script. */
 export class LocalSlots {
-  private readonly models = new Map<string, { active: Set<string>; queue: string[] }>();
+  private readonly servers = new Map<string, { active: Set<string>; queue: string[] }>();
 
-  acquire(modelId: string, callId: string, slots: number, queueLimit: number): 'acquired' | 'waiting' | 'full' {
-    let model = this.models.get(modelId);
-    if (!model) this.models.set(modelId, (model = { active: new Set(), queue: [] }));
-    const { active, queue } = model;
+  acquire(serverId: string, callId: string, slots: number, queueLimit: number): 'acquired' | 'waiting' | 'full' {
+    let server = this.servers.get(serverId);
+    if (!server) this.servers.set(serverId, (server = { active: new Set(), queue: [] }));
+    const { active, queue } = server;
     const place = queue.indexOf(callId);
     const ahead = place === -1 ? queue.length : place;
     if (ahead < slots - active.size) {
@@ -20,11 +20,16 @@ export class LocalSlots {
     return 'waiting';
   }
 
-  release(modelId: string, callId: string): void {
-    const model = this.models.get(modelId);
-    if (!model) return;
-    model.active.delete(callId);
-    const place = model.queue.indexOf(callId);
-    if (place !== -1) model.queue.splice(place, 1);
+  load(serverId: string): { active: number; waiting: number } {
+    const server = this.servers.get(serverId);
+    return { active: server?.active.size ?? 0, waiting: server?.queue.length ?? 0 };
+  }
+
+  release(serverId: string, callId: string): void {
+    const server = this.servers.get(serverId);
+    if (!server) return;
+    server.active.delete(callId);
+    const place = server.queue.indexOf(callId);
+    if (place !== -1) server.queue.splice(place, 1);
   }
 }

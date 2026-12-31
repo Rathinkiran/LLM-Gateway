@@ -34,41 +34,42 @@ describe('three gateways', () => {
   const gateways: { url: string; process: ChildProcess }[] = [];
   let stores: Awaited<ReturnType<typeof createTestStores>>;
 
+  async function restart(index: number): Promise<void> {
+    const port = await freePort();
+    const child = spawn(process.execPath, ['dist/main.js'], {
+      env: {
+        PATH: process.env.PATH,
+        DATABASE_URL: stores.databaseUrl,
+        REDIS_URL: stores.redisUrl,
+        ADMIN_API_KEY: ADMIN_KEY,
+        PORT: String(port),
+        METRICS_PORT: String(await freePort()),
+        PROVIDER_TIMEOUT_MS: '2000',
+        REQUEST_DEADLINE_MS: '2500',
+        SLOT_EXPIRY_MARGIN_MS: '500',
+        QUEUE_WAIT_MS: '1000',
+        QUEUE_LIMIT: '20',
+        BREAKER_OPEN_MS: '1000',
+      },
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    const url = `http://127.0.0.1:${port}`;
+    gateways[index] = { url, process: child };
+    for (let i = 0; i < 100; i++) {
+      if (child.exitCode !== null) throw new Error(`Gateway exited with code ${child.exitCode}`);
+      if ((await fetch(`${url}/health/ready`).catch(() => null))?.ok) return;
+      await sleep(100);
+    }
+    throw new Error('Gateway did not start');
+  }
+
   beforeAll(async () => {
     stores = await createTestStores(15);
     const fakeUrl = await fake.listen({ port: 0, host: '127.0.0.1' });
-    await stores.db.query(`UPDATE models SET base_url = $1 WHERE name = 'fake-a'`, [fakeUrl]);
+    await stores.db.query(`UPDATE models SET base_urls = ARRAY[$1::text] WHERE name = 'fake-a'`, [fakeUrl]);
     const fakeBUrl = await fakeB.listen({ port: 0, host: '127.0.0.1' });
-    await stores.db.query(`UPDATE models SET base_url = $1 WHERE name = 'fake-b'`, [fakeBUrl]);
-    await Promise.all(
-      Array.from({ length: GATEWAYS }, async () => {
-        const port = await freePort();
-        const child = spawn(process.execPath, ['dist/main.js'], {
-          env: {
-            PATH: process.env.PATH,
-            DATABASE_URL: stores.databaseUrl,
-            REDIS_URL: stores.redisUrl,
-            ADMIN_API_KEY: ADMIN_KEY,
-            PORT: String(port),
-            PROVIDER_TIMEOUT_MS: '2000',
-            REQUEST_DEADLINE_MS: '2500',
-            SLOT_EXPIRY_MARGIN_MS: '500',
-            QUEUE_WAIT_MS: '1000',
-            QUEUE_LIMIT: '20',
-            BREAKER_OPEN_MS: '1000',
-          },
-          stdio: ['ignore', 'ignore', 'inherit'],
-        });
-        const url = `http://127.0.0.1:${port}`;
-        gateways.push({ url, process: child });
-        for (let i = 0; i < 100; i++) {
-          if (child.exitCode !== null) throw new Error(`Gateway exited with code ${child.exitCode}`);
-          if ((await fetch(`${url}/health/ready`).catch(() => null))?.ok) return;
-          await sleep(100);
-        }
-        throw new Error('Gateway did not start');
-      }),
-    );
+    await stores.db.query(`UPDATE models SET base_urls = ARRAY[$1::text] WHERE name = 'fake-b'`, [fakeBUrl]);
+    await Promise.all(Array.from({ length: GATEWAYS }, (_, i) => restart(i)));
   });
 
   afterAll(async () => {
@@ -281,6 +282,51 @@ describe('three gateways', () => {
     await control({ delayMs: 0 });
     expect((await burst(30, key, 10, 'auto')).results.every((r) => r.model === 'fake-a')).toBe(true);
   });
+
+  /** Sends the same request to every gateway in turn, with caching on. */
+  async function sendSame(count: number, key: string, content: string, gatewayCount = GATEWAYS) {
+    return Promise.all(
+      Array.from({ length: count }, async (_, i) => {
+        const res = await fetch(`${gateways[i % gatewayCount].url}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+          body: JSON.stringify({ model: 'fake-a', temperature: 0, messages: [{ role: 'user', content }] }),
+        });
+        return { status: res.status, cache: res.headers.get('x-gateway-cache'), code: ((await res.json()) as any).error?.code };
+      }),
+    );
+  }
+
+  it('ask the model once for 500 identical requests', async () => {
+    await control({ delayMs: 300 });
+    const { key } = await newApp({});
+    const results = await sendSame(500, key, 'same question');
+    const calls = (await fake.inject('/control')).json().calls;
+    console.log(`cache burst: 500 identical requests, ${calls} model call`);
+    expect(results.filter((r) => r.status !== 200)).toEqual([]);
+    expect(calls).toBe(1);
+    expect(results.filter((r) => r.cache === 'hit')).toHaveLength(499);
+  });
+
+  it('let a waiting request take over when the gateway asking the model crashes', async () => {
+    const { key } = await newApp({});
+    await control({ rateTimeout: 1 });
+    const lost = fetch(`${gateways[2].url}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model: 'fake-a', temperature: 0, messages: [{ role: 'user', content: 'crash' }] }),
+    }).catch(() => 'connection lost');
+    await expect.poll(active).toBe(1);
+    await control({ rateTimeout: 0 });
+    gateways[2].process.kill('SIGKILL');
+    expect(await lost).toBe('connection lost');
+    // Its lock expires after 3 seconds, which is longer than the 2.5-second deadline here.
+    const waited = await sendSame(10, key, 'crash', 2);
+    expect(waited.every((r) => r.status === 200 || r.code === 'deadline_exceeded')).toBe(true);
+    expect((await sendSame(10, key, 'crash', 2)).every((r) => r.status === 200)).toBe(true);
+    expect((await fake.inject('/control')).json().calls).toBe(2);
+    await restart(2);
+  }, 15_000);
 
   // Last, because it kills a gateway.
   it('recover the slot of a crashed gateway', async () => {

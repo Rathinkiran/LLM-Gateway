@@ -20,7 +20,7 @@ describe('gateway', () => {
     stores = await createTestStores(14);
     db = stores.db;
     const fakeUrl = await fake.listen({ port: 0, host: '127.0.0.1' });
-    await db.query(`UPDATE models SET base_url = $1 WHERE provider = 'fake'`, [fakeUrl]);
+    await db.query(`UPDATE models SET base_urls = ARRAY[$1::text] WHERE provider = 'fake'`, [fakeUrl]);
     app = await createApp(testConfig(stores));
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
@@ -99,7 +99,7 @@ describe('gateway', () => {
   it('sends "auto" to the default model', async () => {
     const res = await chat({ model: 'auto', messages });
     expect(res.headers['x-gateway-model']).toBe('fake-a');
-    expect((await rows())[0].route_reason).toBe('auto: default model');
+    expect((await rows())[0].route_reason).toBe('score=0');
   });
 
   it.each([

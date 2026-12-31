@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      # The gateway runs on the Mac itself, not in Docker. Add a line for each extra gateway.
+      - targets: ["host.docker.internal:9464"]

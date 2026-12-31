@@ -44,3 +44,10 @@ export const RELEASE = `
 for _, key in ipairs(KEYS) do redis.call('ZREM', key, ARGV[1]) end
 return 1
 `;
+
+/** KEYS: active slots, queue leases. Returns: slots in use, requests waiting. Expired ones are not counted. */
+export const LOAD = `
+local time = redis.call('TIME')
+local now = time[1] * 1000 + math.floor(time[2] / 1000)
+return { redis.call('ZCOUNT', KEYS[1], now, '+inf'), redis.call('ZCOUNT', KEYS[2], now, '+inf') }
+`;

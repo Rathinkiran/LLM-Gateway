@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { ChatRequest } from '../providers/provider.js';
+import { buildAnswerCheck, type AnswerCheck } from '../validation/json-check.js';
 
 export interface ParsedRequest {
   /** Without the streaming fields, which the gateway sets itself. */
@@ -7,6 +8,8 @@ export interface ParsedRequest {
   stream: boolean;
   /** The app asked for token counts at the end of its stream. */
   includeUsage: boolean;
+  /** Set if the app asked for JSON. */
+  check?: AnswerCheck;
 }
 
 /**
@@ -38,6 +41,7 @@ export function parseChatRequest(body: unknown, defaultMaxTokens: number): Parse
     req: { ...rest, max_tokens: maxTokens } as ChatRequest,
     stream: stream === true,
     includeUsage: isObject(options) && options.include_usage === true,
+    check: buildAnswerCheck(rest.response_format),
   };
 }
 

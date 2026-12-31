@@ -2,6 +2,7 @@ import { Body, Controller, Inject, Post, Req, Res, UseGuards } from '@nestjs/com
 import type { FastifyReply } from 'fastify';
 import { once } from 'node:events';
 import { ApiKeyGuard, type AppRequest } from '../auth/api-key.guard.js';
+import type { CacheOptions } from '../cache/cache.service.js';
 import { CONFIG, type Config } from '../config.js';
 import { GatewayError } from '../gateway-error.js';
 import { toOpenAiError } from '../openai-error.filter.js';
@@ -18,7 +19,7 @@ export class ChatController {
 
   @Post()
   async create(@Body() body: unknown, @Req() req: AppRequest, @Res() reply: FastifyReply): Promise<void> {
-    const parsed = parseChatRequest(body, this.config.defaultMaxTokens);
+    const parsed = this.parse(req, body);
     const gone = new AbortController();
     // "close" also follows a complete reply, so only an unfinished one means the app has left.
     reply.raw.once('close', () => {
@@ -28,19 +29,28 @@ export class ChatController {
     if (reply.raw.destroyed) gone.abort(left());
 
     if (!parsed.stream) {
-      const { by, response } = await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal);
+      const { by, response } = await this.chat.answer(req.gatewayApp, req.id, parsed, cacheOptions(req), gone.signal);
       void reply.code(200).headers(headersFor(by)).send(response);
       return;
     }
 
     const sink = new SseSink(reply);
     try {
-      await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal, sink);
+      await this.chat.answer(req.gatewayApp, req.id, parsed, cacheOptions(req), gone.signal, sink);
       sink.end();
     } catch (error) {
       // Before the first token nothing is sent, so the error filter can still send a normal error.
       if (!sink.started) throw error;
       sink.fail(error);
+    }
+  }
+
+  private parse(req: AppRequest, body: unknown) {
+    try {
+      return parseChatRequest(body, this.config.defaultMaxTokens);
+    } catch (error) {
+      this.chat.recordInvalid(req.gatewayApp, req.id, body);
+      throw error;
     }
   }
 }
@@ -50,6 +60,12 @@ const left = () => new GatewayError(499, 'cancelled', 'The app disconnected');
 const headersFor = (by: AnsweredBy) => ({
   'x-gateway-model': by.model,
   'x-gateway-fallback': String(by.fallback),
+  'x-gateway-cache': by.cache,
+});
+
+const cacheOptions = ({ headers }: AppRequest): CacheOptions => ({
+  wanted: headers['x-gateway-cache'] === 'true',
+  noStore: /\bno-store\b/i.test(headers['cache-control'] ?? ''),
 });
 
 /** Writes a reply as server-sent events. */

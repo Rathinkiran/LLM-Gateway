@@ -28,7 +28,7 @@ describe('reliability', () => {
     for (const [name, fake] of [['fake-a', fakes.a], ['fake-b', fakes.b]] as const) {
       const address = await fake.listen({ port: 0, host: '127.0.0.1' });
       if (name === 'fake-a') fakeUrl = address;
-      await stores.db.query('UPDATE models SET base_url = $1 WHERE name = $2', [address, name]);
+      await stores.db.query('UPDATE models SET base_urls = ARRAY[$1::text] WHERE name = $2', [address, name]);
     }
     app = await createApp(testConfig(stores));
     await app.listen(0, '127.0.0.1');
@@ -48,7 +48,7 @@ describe('reliability', () => {
     await app.get(UsageService).flush();
     await stores.logsSaved();
     await stores.db.query('TRUNCATE requests, attempts');
-    await stores.db.query(`UPDATE models SET max_slots = 50, enabled = true, base_url = $1 WHERE name = 'fake-a'`, [fakeUrl]);
+    await stores.db.query(`UPDATE models SET max_slots = 50, enabled = true, base_urls = ARRAY[$1::text] WHERE name = 'fake-a'`, [fakeUrl]);
     await clearKeys(stores.redis, 'breaker:*');
     await clearKeys(stores.redis, 'slots:*');
   });
@@ -131,7 +131,7 @@ describe('reliability', () => {
       expect(attempts.at(-1)).toEqual({ model: 'fake-b', status: 'success', error_type: null });
       expect(requests[0]).toMatchObject({
         status: 'success',
-        route_reason: `auto: default model; fake-a failed: ${errorType}`,
+        route_reason: `score=0; fake-a failed: ${errorType}`,
       });
     });
 
@@ -552,7 +552,7 @@ describe('reliability', () => {
     return { server, close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))) };
   }
   const useServer = (server: Server) =>
-    stores.db.query(`UPDATE models SET base_url = $1 WHERE name = 'fake-a'`, [
+    stores.db.query(`UPDATE models SET base_urls = ARRAY[$1::text] WHERE name = 'fake-a'`, [
       `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     ]);
   const errorCodeOrOk = async (res: Response) => (res.ok ? 'ok' : errorCode(res));

@@ -2,7 +2,7 @@
 
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL.
 
-**Status: week 3 of 6.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. If a model fails, the request is retried or moves to another model. Replies can be streamed. The gateway keeps answering when either Redis or PostgreSQL is down. The cache, the difficulty router, JSON checks and metrics are not built yet.
+**Status: week 4 of 6.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it looks, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. Load tests, router measurements and the demo are not done yet.
 
 ## Run it
 
@@ -47,6 +47,8 @@ curl -i http://127.0.0.1:3000/v1/chat/completions \
 
 Add `"stream":true` to receive the answer piece by piece (use `curl -N`).
 
+`GET /v1/models` lists the models an app can name.
+
 See what was saved:
 
 ```bash
@@ -54,12 +56,44 @@ docker compose -f infra/docker-compose.yml exec postgres \
   psql -U gateway -c "SELECT r.status, a.error_type, r.estimated_cost, r.latency_ms FROM requests r JOIN attempts a ON a.request_id = r.id"
 ```
 
+## Choosing a model
+
+`auto` scores each request and tries models of the right size first, then the others. The candidates are `DEFAULT_MODEL` and `FALLBACK_MODELS`. The score and its reasons are saved in `requests.route_reason`, such as `score=4: code, reasoning`.
+
+| Signal | Points |
+| --- | --- |
+| Prompt over about 1,500 tokens | +2 |
+| Contains code or a stack trace | +2 |
+| Asks to compare, plan, prove or debug | +2 |
+| Needs JSON with nested fields | +1 |
+| Short request to classify or extract | -2 |
+
+A score of 2 or more goes to a `large` model first. These rules are starting values and have not been measured yet.
+
+**Several servers:** `models.base_urls` can list more than one server for a model. The gateway takes two healthy ones at random and uses the less busy one. Each server has its own slots and circuit breaker.
+
+## Cache
+
+An identical request from the same app gets the saved answer for one hour, at no cost. It still counts towards the request limit. If identical requests arrive together, one asks the model and the others wait for its answer.
+
+- Used when `temperature` is 0, or with the header `x-gateway-cache: true`.
+- Not used with `Cache-Control: no-store`, or if the app was created with `"cache_enabled": false`.
+- `x-gateway-cache` in the reply is `hit`, `miss` or `skip`.
+- Errors, invalid JSON and unfinished streams are never saved.
+
+## JSON answers
+
+If a request has a `response_format`, the answer is checked against its JSON Schema (draft-07 or 2020-12). An invalid answer goes back to the model once, with the reason. If that fails too, the next model is used. An invalid answer is never returned. A JSON stream is checked in full before any of it is sent.
+
+`local-4b` can use up `max_tokens` by thinking before it writes any JSON. Send `"reasoning_effort": "none"`, or raise `max_tokens`.
+
 ## Limits
 
 Before each call, the gateway reserves the most the request could use: its size in bytes as input tokens, plus `max_tokens` of output. Afterwards it refunds what was not used. One Redis script checks the request rate, token rate and budget together, so parallel requests cannot take the same allowance twice.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
+| `model_invalid_format` | 502 | The model did not return the requested JSON |
 | `invalid_api_key` | 401 | Missing, unknown, expired or revoked key |
 | `request_too_large` | 400 | Could use more tokens than the app gets per minute |
 | `requests_per_min_exceeded`, `tokens_per_min_exceeded` | 429 | Retry after `Retry-After` seconds |
@@ -85,7 +119,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 | 401, 403 or 404 from the model | The model is paused, and the next model is used |
 
 - **Deadline:** queueing, retries and fallback all share one deadline, `REQUEST_DEADLINE_MS`.
-- **Circuit breaker:** if at least 10 calls were made in 30 seconds and half failed, the model is paused for 20 seconds. Then one test call decides if it is used again. The state is in Redis, so all gateways share it. `GET /admin/models` shows it.
+- **Circuit breaker:** if at least 10 calls were made in 30 seconds and half failed, the model is paused for 20 seconds. Then one test call decides if it is used again. The state is in Redis, so all gateways share it. `GET /admin/models` shows it. The pause applies to one server, so other servers of the same model stay in use.
 - **Headers:** `x-gateway-model` names the model that answered. `x-gateway-fallback` is `true` if it was not the first choice.
 - **Streaming:** another model can take over only before the first token. After that, a failure ends the stream with an error and no `[DONE]`.
 - **Disconnects:** if the app leaves, the model call is cancelled and its slot is freed.
@@ -99,6 +133,14 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 | Both | Refuses requests with 503, because budgets cannot be checked |
 
 `/health/ready` fails only when both are down. A gateway needs both to start.
+
+## Charts
+
+```bash
+pnpm monitoring:up    # Prometheus and Grafana, both only on this computer
+```
+
+Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
 
 ## Admin endpoints
 
@@ -146,7 +188,8 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 | `rate500` | Server error | 502 |
 | `rateTimeout` | Never answers | 504 |
 | `down` | Drops connections | 502 |
-| `rateBrokenJson` | Normal reply with invalid JSON inside | 200, until format checks exist |
+| `rateBrokenJson` | Normal reply with invalid JSON inside | 502 if the request asked for JSON, otherwise 200 |
+| `brokenJsonNext` | The next N replies contain invalid JSON | 200 after a repair, if N is 1 |
 | `delayMs` | Slow reply | 200 |
 | `completionTokens` | Longer reply, still capped by `max_tokens` | 200 |
 | `omitUsage` | Reply without token counts | 200 |
@@ -158,7 +201,7 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 ## Test
 
-`pnpm test` needs PostgreSQL and Redis running. It uses a temporary PostgreSQL database and Redis databases 13, 14 and 15, and removes its data afterwards.
+`pnpm test` needs PostgreSQL and Redis running. It uses a temporary PostgreSQL database and Redis databases 12 to 15, and removes its data afterwards.
 
 `multi-gateway.spec.ts` starts three gateway processes and sends parallel requests to all of them. It checks that they cannot exceed a rate limit, a budget or a model's slots, and that a crashed gateway's slot is freed. It also checks that they share one circuit breaker and send a single test call.
 
@@ -166,9 +209,10 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 ## Notes
 
-- Prompt text is never stored, only its SHA-256 hash and token count.
+- Prompt text is never stored, only its SHA-256 hash and token count. Cached answers are stored in Redis, and on its disk, for one hour.
 - Model prices are placeholders. Set real reference prices in the `models` table before quoting any savings.
-- Requests refused by a limit or budget are saved. Requests with invalid input or a bad key are not.
+- Every request from a known app is saved, even if it is refused. Requests with a wrong key are only counted, so strangers cannot fill the database.
+- JSON Schemas come from apps, and a slow `pattern` in one could hold up the gateway. Give keys only to apps you trust.
 - Spending during a Redis outage is lost from the budget if that gateway crashes before Redis is back. It stays in PostgreSQL.
 - Calls that were running when Redis failed are not in PostgreSQL yet, so they can take an app slightly over its budget during the outage.
 - Logs that wait in memory because both databases are down are lost if the gateway stops.

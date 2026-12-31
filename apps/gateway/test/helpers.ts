@@ -57,8 +57,10 @@ export async function createTestStores(redisDb: number) {
       await queue.close();
       const ids = await db.query('SELECT id FROM apps UNION ALL SELECT id FROM models');
       for (const { id } of ids) {
-        await clearKeys(redis, `*{${id}}*`);
+        await clearKeys(redis, `*{${id}*`);
       }
+      await clearKeys(redis, 'cache:*');
+      await clearKeys(redis, 'flight:*');
       redis.disconnect();
       await db.destroy();
       await onServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
@@ -77,6 +79,7 @@ export const testConfig = (stores: { databaseUrl: string; redisUrl: string }): C
   redisUrl: stores.redisUrl,
   adminApiKey: ADMIN_KEY,
   port: 0,
+  metricsPort: 0,
   defaultModel: 'fake-a',
   fallbackModels: ['fake-b'],
   requestDeadlineMs: 1500,
