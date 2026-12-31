@@ -68,6 +68,42 @@ describe('fake provider', () => {
     expect((await app.inject('/control')).json()).toMatchObject({ active: 0, peakActive: 3 });
   });
 
+  it('fails an exact number of calls', async () => {
+    await control({ failNext: 2 });
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await chat()).statusCode);
+    expect(statuses).toEqual([500, 500, 200]);
+  });
+
+  it('streams words, then usage only when asked', async () => {
+    const plain = (await chat({ stream: true })).body;
+    expect(plain).toContain('"content":"Fake "');
+    expect(plain).not.toContain('usage');
+    expect(plain.endsWith('data: [DONE]\n\n')).toBe(true);
+    expect((await chat({ stream: true, stream_options: { include_usage: true } })).body).toContain('"total_tokens"');
+  });
+
+  it('drops a stream halfway, and notices when the caller leaves', async () => {
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const call = (signal?: AbortSignal) =>
+      fetch(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ messages: [], stream: true }),
+        signal,
+      });
+    await control({ dropAfterChunks: 2 });
+    await expect(call().then((res) => res.text())).rejects.toThrow();
+
+    await control({ dropAfterChunks: 0, delayMs: 10_000 });
+    const caller = new AbortController();
+    const answer = call(caller.signal);
+    await expect.poll(async () => (await app.inject('/control')).json().active).toBe(1);
+    caller.abort();
+    await expect(answer).rejects.toThrow();
+    await expect.poll(async () => (await app.inject('/control')).json()).toMatchObject({ active: 0, cancelled: 1 });
+  });
+
   it('resets', async () => {
     await control({ rate500: 1 });
     await chat();

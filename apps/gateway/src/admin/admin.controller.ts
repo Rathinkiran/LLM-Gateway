@@ -17,6 +17,7 @@ import { IsNull, DataSource } from 'typeorm';
 import { AdminGuard } from '../auth/admin.guard.js';
 import { newApiKey } from '../auth/api-key.js';
 import { ApiKeyEntity, AppEntity, ModelEntity } from '../db/entities.js';
+import { BreakerService } from '../reliability/breaker.service.js';
 import { optionalBoolean, optionalDate, optionalNumber, readObject } from './read-body.js';
 
 const MAX_INT = 2_147_483_647;
@@ -24,7 +25,10 @@ const MAX_INT = 2_147_483_647;
 @Controller('admin')
 @UseGuards(AdminGuard)
 export class AdminController {
-  constructor(private readonly db: DataSource) {}
+  constructor(
+    private readonly db: DataSource,
+    private readonly breaker: BreakerService,
+  ) {}
 
   @Post('apps')
   async createApp(@Body() raw: unknown) {
@@ -75,10 +79,13 @@ export class AdminController {
     return { id, enabled };
   }
 
-  /** Models with their IDs, needed to turn one on or off. */
+  /** Models with their IDs, needed to turn one on or off, and whether each is paused after failures. */
   @Get('models')
-  models() {
-    return this.db.query('SELECT id, name, provider, tier, max_slots, enabled FROM models ORDER BY name');
+  async models() {
+    const models: { id: string }[] = await this.db.query(
+      'SELECT id, name, provider, tier, max_slots, enabled FROM models ORDER BY name',
+    );
+    return Promise.all(models.map(async (model) => ({ ...model, breaker: await this.breaker.state(model.id) })));
   }
 
   @Get('usage')

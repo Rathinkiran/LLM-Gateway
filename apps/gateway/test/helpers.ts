@@ -1,9 +1,13 @@
 import 'reflect-metadata';
+import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
+import type { Config } from '../src/config.js';
 import { databaseOptions } from '../src/db/options.js';
+import { USAGE_QUEUE } from '../src/usage/usage.service.js';
 
 export const ADMIN_KEY = 'test-admin-key';
 
@@ -30,17 +34,30 @@ export async function createTestStores(redisDb: number) {
   const db = await new DataSource(databaseOptions(databaseUrl.href)).initialize();
   await db.runMigrations();
   const redis = new Redis(redisUrl.href);
+  const queue = new Queue(USAGE_QUEUE, { connection: { url: redisUrl.href } });
+  // A test run that was stopped early can leave jobs for a database that no longer exists.
+  await queue.obliterate({ force: true });
 
   return {
     databaseUrl: databaseUrl.href,
     redisUrl: redisUrl.href,
     db,
     redis,
+    /** Waits until every queued log is in PostgreSQL. */
+    async logsSaved() {
+      for (let i = 0; i < 400; i++) {
+        const counts = await queue.getJobCounts('waiting', 'active', 'delayed', 'prioritized');
+        if (Object.values(counts).every((count) => count === 0)) return;
+        await sleep(25);
+      }
+      throw new Error('Logs were not saved in time');
+    },
     async destroy() {
+      await queue.obliterate({ force: true });
+      await queue.close();
       const ids = await db.query('SELECT id FROM apps UNION ALL SELECT id FROM models');
       for (const { id } of ids) {
-        const keys = await redis.keys(`*{${id}}*`);
-        if (keys.length) await redis.del(...keys);
+        await clearKeys(redis, `*{${id}}*`);
       }
       redis.disconnect();
       await db.destroy();
@@ -48,3 +65,26 @@ export async function createTestStores(redisDb: number) {
     },
   };
 }
+
+export async function clearKeys(redis: Redis, pattern: string): Promise<void> {
+  const keys = await redis.keys(pattern);
+  if (keys.length) await redis.del(...keys);
+}
+
+/** Settings with short waits, so failures show up quickly. */
+export const testConfig = (stores: { databaseUrl: string; redisUrl: string }): Config => ({
+  databaseUrl: stores.databaseUrl,
+  redisUrl: stores.redisUrl,
+  adminApiKey: ADMIN_KEY,
+  port: 0,
+  defaultModel: 'fake-a',
+  fallbackModels: ['fake-b'],
+  requestDeadlineMs: 1500,
+  providerTimeoutMs: 300,
+  defaultMaxTokens: 500,
+  queueLimit: 5,
+  queueWaitMs: 200,
+  slotExpiryMarginMs: 500,
+  breakerOpenMs: 400,
+  outageShare: 0.1,
+});

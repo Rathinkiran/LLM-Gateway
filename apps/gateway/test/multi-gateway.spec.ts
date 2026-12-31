@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { maxCostOf } from '../src/limits/cost.js';
-import { ADMIN_KEY, createTestStores } from './helpers.js';
+import { ADMIN_KEY, clearKeys, createTestStores } from './helpers.js';
 
 const GATEWAYS = 3;
 const PRICES = { inputPrice: '0.05', outputPrice: '0.20' };
@@ -22,6 +22,7 @@ async function freePort(): Promise<number> {
 interface Result {
   status: number;
   code?: string;
+  model?: string;
   tokens: number;
   ms: number;
 }
@@ -29,13 +30,16 @@ interface Result {
 /** Three separate gateway processes share one Redis and one PostgreSQL. Needs `pnpm build` first. */
 describe('three gateways', () => {
   const fake = buildFakeProvider('fake-a');
+  const fakeB = buildFakeProvider('fake-b');
   const gateways: { url: string; process: ChildProcess }[] = [];
   let stores: Awaited<ReturnType<typeof createTestStores>>;
 
   beforeAll(async () => {
     stores = await createTestStores(15);
     const fakeUrl = await fake.listen({ port: 0, host: '127.0.0.1' });
-    await stores.db.query(`UPDATE models SET base_url = $1 WHERE provider = 'fake'`, [fakeUrl]);
+    await stores.db.query(`UPDATE models SET base_url = $1 WHERE name = 'fake-a'`, [fakeUrl]);
+    const fakeBUrl = await fakeB.listen({ port: 0, host: '127.0.0.1' });
+    await stores.db.query(`UPDATE models SET base_url = $1 WHERE name = 'fake-b'`, [fakeBUrl]);
     await Promise.all(
       Array.from({ length: GATEWAYS }, async () => {
         const port = await freePort();
@@ -47,9 +51,11 @@ describe('three gateways', () => {
             ADMIN_API_KEY: ADMIN_KEY,
             PORT: String(port),
             PROVIDER_TIMEOUT_MS: '2000',
+            REQUEST_DEADLINE_MS: '2500',
             SLOT_EXPIRY_MARGIN_MS: '500',
             QUEUE_WAIT_MS: '1000',
             QUEUE_LIMIT: '20',
+            BREAKER_OPEN_MS: '1000',
           },
           stdio: ['ignore', 'ignore', 'inherit'],
         });
@@ -72,12 +78,13 @@ describe('three gateways', () => {
         await once(child, 'exit');
       }
     }
-    await fake.close();
+    await Promise.all([fake.close(), fakeB.close()]);
     await stores?.destroy();
   });
 
   beforeEach(async () => {
     await fake.inject({ method: 'POST', url: '/control/reset' });
+    await clearKeys(stores.redis, 'breaker:*');
     await setSlots(1000);
   });
 
@@ -107,32 +114,33 @@ describe('three gateways', () => {
     return { id, key: (await post(`apps/${id}/keys`, {})).key };
   }
 
-  const request = (maxTokens: number) => ({
-    model: 'fake-a',
+  const request = (maxTokens: number, model = 'fake-a') => ({
+    model,
     messages: [{ role: 'user', content: 'hi' }],
     max_tokens: maxTokens,
   });
 
-  async function send(gateway: number, key: string, maxTokens = 10): Promise<Result> {
+  async function send(gateway: number, key: string, maxTokens = 10, model?: string): Promise<Result> {
     const start = performance.now();
     const res = await fetch(`${gateways[gateway].url}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify(request(maxTokens)),
+      body: JSON.stringify(request(maxTokens, model)),
     });
     const body = (await res.json()) as any;
     return {
       status: res.status,
       code: body.error?.code,
+      model: body.model,
       tokens: body.usage?.total_tokens ?? 0,
       ms: performance.now() - start,
     };
   }
 
   /** Sends all requests at once, spread evenly over the gateways. */
-  async function burst(count: number, key: string, maxTokens?: number) {
+  async function burst(count: number, key: string, maxTokens?: number, model?: string) {
     const start = performance.now();
-    const results = await Promise.all(Array.from({ length: count }, (_, i) => send(i % GATEWAYS, key, maxTokens)));
+    const results = await Promise.all(Array.from({ length: count }, (_, i) => send(i % GATEWAYS, key, maxTokens, model)));
     return { results, minutes: (performance.now() - start) / 60_000 };
   }
   const countCode = (results: Result[], code: string) => results.filter((r) => r.code === code).length;
@@ -181,12 +189,15 @@ describe('three gateways', () => {
     await expect
       .poll(async () => {
         const [row] = await stores.db.query(
-          'SELECT count(*)::int AS n, round(sum(estimated_cost) * 1e9)::int AS nano FROM requests WHERE app_id = $1',
+          `SELECT (count(*) FILTER (WHERE status = 'success'))::int AS ok,
+                  (count(*) FILTER (WHERE error_type = 'budget_exceeded'))::int AS refused,
+                  round(sum(estimated_cost) * 1e9)::int AS nano
+           FROM requests WHERE app_id = $1`,
           [id],
         );
         return row;
       })
-      .toEqual({ n: affordable, nano: spent });
+      .toEqual({ ok: affordable, refused: 90 - affordable, nano: spent });
   });
 
   it('never use more slots than a model has', async () => {
@@ -223,6 +234,52 @@ describe('three gateways', () => {
         ),
       )
       .toEqual([{ n: full.length + late.length }]);
+  });
+
+  it('never overspend a budget when calls time out and fall back', async () => {
+    const maxTokens = 4000;
+    const costA = maxCostOf(PRICES, request(maxTokens, 'auto')).nanoUsd;
+    const budgetNano = 20 * costA;
+    await control({ rateTimeout: 1 });
+    const { id, key } = await newApp({ monthly_budget: budgetNano / 1e9 });
+    const { results } = await burst(60, key, maxTokens, 'auto');
+    const month = new Date().toISOString().slice(0, 7);
+    const spent = Number(await stores.redis.get(`budget:{${id}}:${month}`));
+    console.log(`budget ${budgetNano}: spent ${spent} with timeouts, ${succeeded(results).length} of 60 answered`);
+    expect(spent).toBeLessThanOrEqual(budgetNano);
+    // Every started call to fake-a timed out, so each one costs its full reservation.
+    expect(spent).toBeGreaterThanOrEqual((await fake.inject('/control')).json().calls * costA);
+    expect(countCode(results, 'budget_exceeded')).toBeGreaterThan(0);
+    await expect
+      .poll(async () => {
+        const [row] = await stores.db.query(
+          `SELECT count(*)::int AS n, round(sum(estimated_cost) * 1e9)::int AS nano FROM requests WHERE app_id = $1`,
+          [id],
+        );
+        return row;
+      })
+      .toEqual({ n: 60, nano: spent });
+  });
+
+  it('share one breaker, and send one test call between them', async () => {
+    await control({ rate500: 1 });
+    const { key } = await newApp({});
+    const during = await burst(30, key, 10, 'auto');
+    expect(during.results.every((r) => r.model === 'fake-b')).toBe(true);
+    const calls = async () => (await fake.inject('/control')).json().calls;
+    const beforePause = await calls();
+    expect(succeeded((await burst(30, key, 10, 'auto')).results)).toHaveLength(30);
+    expect(await calls()).toBe(beforePause);
+
+    await sleep(1050);
+    await control({ rate500: 0, delayMs: 200 });
+    const { results } = await burst(60, key, 10, 'auto');
+    const testCalls = (await calls()) - beforePause;
+    console.log(`breaker: ${beforePause} calls before the pause, 0 during it, ${testCalls} test call from 60 requests`);
+    expect(testCalls).toBe(1);
+    expect(succeeded(results)).toHaveLength(60);
+    await control({ delayMs: 0 });
+    expect((await burst(30, key, 10, 'auto')).results.every((r) => r.model === 'fake-a')).toBe(true);
   });
 
   // Last, because it kills a gateway.

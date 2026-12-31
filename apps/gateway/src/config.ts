@@ -3,15 +3,25 @@ export interface Config {
   redisUrl: string;
   adminApiKey: string;
   port: number;
+  /** First choice for "auto". */
   defaultModel: string;
+  /** Tried in this order when the default model cannot answer an "auto" request. */
+  fallbackModels: string[];
+  /** Longest time for a whole request, including the queue, retries and fallback. */
+  requestDeadlineMs: number;
+  /** Longest time for one model call. For a stream, the longest wait for its first token. */
   providerTimeoutMs: number;
   /** Reply limit for requests that do not set max_tokens. */
   defaultMaxTokens: number;
   /** How many requests may wait for a slot, per model. */
   queueLimit: number;
   queueWaitMs: number;
-  /** A slot expires this long after the model call must have timed out, in case its gateway crashed. */
+  /** A slot expires this long after its request must have ended, in case its gateway crashed. */
   slotExpiryMarginMs: number;
+  /** How long a model is skipped after it fails too often. */
+  breakerOpenMs: number;
+  /** While Redis is down, each gateway allows this share of an app's limits and remaining budget. */
+  outageShare: number;
 }
 
 /** Injection token for Config. */
@@ -29,17 +39,34 @@ function positiveInt(name: string, fallback: number): number {
   return value;
 }
 
+function share(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? fallback);
+  if (!(value > 0 && value <= 1)) throw new Error(`${name} must be above 0 and at most 1`);
+  return value;
+}
+
 export function loadConfig(): Config {
-  return {
+  const config: Config = {
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),
     adminApiKey: required('ADMIN_API_KEY'),
     port: positiveInt('PORT', 3000),
     defaultModel: process.env.DEFAULT_MODEL ?? 'fake-a',
-    providerTimeoutMs: positiveInt('PROVIDER_TIMEOUT_MS', 60_000),
+    fallbackModels: (process.env.FALLBACK_MODELS ?? 'fake-b')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+    requestDeadlineMs: positiveInt('REQUEST_DEADLINE_MS', 60_000),
+    providerTimeoutMs: positiveInt('PROVIDER_TIMEOUT_MS', 40_000),
     defaultMaxTokens: positiveInt('DEFAULT_MAX_TOKENS', 1024),
     queueLimit: positiveInt('QUEUE_LIMIT', 20),
     queueWaitMs: positiveInt('QUEUE_WAIT_MS', 10_000),
     slotExpiryMarginMs: positiveInt('SLOT_EXPIRY_MARGIN_MS', 30_000),
+    breakerOpenMs: positiveInt('BREAKER_OPEN_MS', 20_000),
+    outageShare: share('OUTAGE_SHARE', 0.1),
   };
+  if (config.providerTimeoutMs >= config.requestDeadlineMs) {
+    throw new Error('PROVIDER_TIMEOUT_MS must be lower than REQUEST_DEADLINE_MS, to leave time for another model');
+  }
+  return config;
 }

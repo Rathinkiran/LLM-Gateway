@@ -1,0 +1,36 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
+/** Waits, but stops early with the signal's own reason if it aborts. */
+export async function pause(ms: number, signal: AbortSignal): Promise<void> {
+  await sleep(ms, undefined, { signal }).catch(() => signal.throwIfAborted());
+}
+
+/** Stops waiting for `work` after `ms`. The work itself is not cancelled. */
+export async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`No answer within ${ms} ms`)), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** Remembers a failure for a moment, so an outage does not make every request wait for its own timeout. */
+export class CoolOff {
+  private until = 0;
+
+  constructor(private readonly ms = 1000) {}
+
+  get active(): boolean {
+    return performance.now() < this.until;
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    if (this.active) throw new Error('Skipped, because it failed a moment ago');
+    try {
+      return await work();
+    } catch (error) {
+      this.until = performance.now() + this.ms;
+      throw error;
+    }
+  }
+}

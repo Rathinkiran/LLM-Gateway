@@ -18,6 +18,12 @@ export interface Behaviour {
   omitUsage: boolean;
   /** Drops every connection, like a crashed server. */
   down: boolean;
+  /** Answers this many calls with status 500, then goes back to the rates above. */
+  failNext: number;
+  /** Streaming only: pause before each word after the first. */
+  chunkDelayMs: number;
+  /** Streaming only: drops the connection after this many words. 0 never does. */
+  dropAfterChunks: number;
 }
 
 const HEALTHY: Behaviour = {
@@ -30,6 +36,9 @@ const HEALTHY: Behaviour = {
   completionTokens: 0,
   omitUsage: false,
   down: false,
+  failNext: 0,
+  chunkDelayMs: 0,
+  dropAfterChunks: 0,
 };
 
 const rate = { type: 'number', minimum: 0, maximum: 1 };
@@ -47,6 +56,9 @@ const controlSchema = {
       completionTokens: { type: 'integer', minimum: 0 },
       omitUsage: { type: 'boolean' },
       down: { type: 'boolean' },
+      failNext: { type: 'integer', minimum: 0 },
+      chunkDelayMs: { type: 'integer', minimum: 0 },
+      dropAfterChunks: { type: 'integer', minimum: 0 },
     },
   },
 };
@@ -56,6 +68,8 @@ interface ChatBody {
   messages?: { content?: unknown }[];
   max_tokens?: number;
   response_format?: { type?: string };
+  stream?: boolean;
+  stream_options?: { include_usage?: boolean };
 }
 
 type Outcome = 'ok' | '429' | '500' | 'timeout' | 'brokenJson';
@@ -85,7 +99,8 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
   let calls = 0;
   let active = 0;
   let peakActive = 0;
-  const state = () => ({ name, calls, active, peakActive, behaviour });
+  let cancelled = 0;
+  const state = () => ({ name, calls, active, peakActive, cancelled, behaviour });
 
   app.get('/control', async () => state());
 
@@ -101,6 +116,7 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
   app.post('/control/reset', async () => {
     behaviour = { ...HEALTHY };
     calls = 0;
+    cancelled = 0;
     peakActive = active;
     return state();
   });
@@ -113,17 +129,35 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
       return;
     }
 
-    const outcome = pickOutcome(behaviour);
+    let outcome = pickOutcome(behaviour);
+    if (behaviour.failNext > 0) {
+      behaviour.failNext--;
+      outcome = '500';
+    }
     const { delayMs, retryAfterSeconds, completionTokens: wantedTokens, omitUsage } = behaviour;
+    const { chunkDelayMs, dropAfterChunks } = behaviour;
+
+    // "close" comes after a finished reply too, so only an unfinished one counts as cancelled.
+    const gone = new AbortController();
     active++;
     peakActive = Math.max(peakActive, active);
+    reply.raw.once('close', () => {
+      active--;
+      if (reply.raw.writableFinished) return;
+      if (!dropped) cancelled++;
+      gone.abort();
+    });
+    let dropped = false;
+
     if (outcome === 'timeout') {
       reply.hijack();
-      req.raw.socket.once('close', () => active--);
       return;
     }
-    if (delayMs > 0) await sleep(delayMs);
-    active--;
+    if (delayMs > 0) await sleep(delayMs, undefined, { signal: gone.signal }).catch(() => {});
+    if (gone.signal.aborted) {
+      reply.hijack();
+      return;
+    }
 
     if (outcome === '429') {
       return reply
@@ -139,7 +173,7 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     let content = `Fake answer from ${name}`;
     if (wantsJson) content = JSON.stringify({ answer: content });
     if (outcome === 'brokenJson') content = '{"answer": "cut off';
-    if (wantedTokens > 0) content = 'word'.repeat(wantedTokens);
+    if (wantedTokens > 0) content = 'abc '.repeat(wantedTokens);
 
     const maxTokens = req.body.max_tokens ?? Infinity;
     const cutOff = countTokens(content) > maxTokens;
@@ -147,18 +181,53 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
 
     const promptTokens = countTokens(JSON.stringify(req.body.messages ?? []));
     const completionTokens = countTokens(content);
-    return {
+    const usage = omitUsage
+      ? undefined
+      : {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens,
+        };
+    const common = {
       id: `chatcmpl-${randomUUID()}`,
-      object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
       model: req.body.model ?? name,
-      choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: cutOff ? 'length' : 'stop' }],
-      usage: omitUsage ? undefined : {
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: promptTokens + completionTokens,
-      },
     };
+    const finishReason = cutOff ? 'length' : 'stop';
+
+    if (!req.body.stream) {
+      return {
+        ...common,
+        object: 'chat.completion',
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: finishReason }],
+        usage,
+      };
+    }
+
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (extra: object) =>
+      reply.raw.write(`data: ${JSON.stringify({ ...common, object: 'chat.completion.chunk', ...extra })}\n\n`);
+    const sendDelta = (delta: object, finish: string | null = null) =>
+      send({ choices: [{ index: 0, delta, finish_reason: finish }] });
+
+    sendDelta({ role: 'assistant', content: '' });
+    const words = content.match(/\S+\s*/g) ?? [content];
+    for (const [i, word] of words.entries()) {
+      if (i > 0 && chunkDelayMs > 0) {
+        await sleep(chunkDelayMs, undefined, { signal: gone.signal }).catch(() => {});
+      }
+      if (gone.signal.aborted) return;
+      if (dropAfterChunks > 0 && i === dropAfterChunks) {
+        dropped = true;
+        reply.raw.destroy();
+        return;
+      }
+      sendDelta({ content: word });
+    }
+    sendDelta({}, finishReason);
+    if (usage && req.body.stream_options?.include_usage) send({ choices: [], usage });
+    reply.raw.end('data: [DONE]\n\n');
   });
 
   return app;

@@ -1,6 +1,7 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { RedisService } from './redis.js';
+import { within } from './timing.js';
 
 @Controller('health')
 export class HealthController {
@@ -14,13 +15,13 @@ export class HealthController {
     return { status: 'ok' };
   }
 
+  /** Fails only when both are down, because the gateway still answers with one of them. */
   @Get('ready')
   async ready() {
-    try {
-      await Promise.all([this.db.query('SELECT 1'), this.redis.ping()]);
-    } catch {
-      throw new ServiceUnavailableException('PostgreSQL or Redis is not reachable');
-    }
-    return { status: 'ok' };
+    const isUp = (check: Promise<unknown>) => within(1000, check).then(() => true, () => false);
+    const [postgres, redis] = await Promise.all([isUp(this.db.query('SELECT 1')), isUp(this.redis.ping())]);
+    if (!postgres && !redis) throw new ServiceUnavailableException('PostgreSQL and Redis are not reachable');
+    const word = (up: boolean) => (up ? 'up' : 'down');
+    return { status: postgres && redis ? 'ok' : 'degraded', postgres: word(postgres), redis: word(redis) };
   }
 }

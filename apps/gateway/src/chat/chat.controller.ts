@@ -1,23 +1,90 @@
-import { Body, Controller, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { once } from 'node:events';
 import { ApiKeyGuard, type AppRequest } from '../auth/api-key.guard.js';
-import type { ChatResponse } from '../providers/provider.js';
-import { ChatService } from './chat.service.js';
+import { CONFIG, type Config } from '../config.js';
+import { GatewayError } from '../gateway-error.js';
+import { toOpenAiError } from '../openai-error.filter.js';
+import { ChatService, type AnsweredBy, type StreamSink } from './chat.service.js';
+import { parseChatRequest } from './parse-chat-request.js';
 
 @Controller('v1/chat/completions')
 @UseGuards(ApiKeyGuard)
 export class ChatController {
-  constructor(private readonly chat: ChatService) {}
+  constructor(
+    private readonly chat: ChatService,
+    @Inject(CONFIG) private readonly config: Config,
+  ) {}
 
   @Post()
-  @HttpCode(200)
-  async create(
-    @Body() body: unknown,
-    @Req() req: AppRequest,
-    @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<ChatResponse> {
-    const response = await this.chat.complete(req.gatewayApp, req.id, body);
-    reply.header('x-gateway-model', response.model);
-    return response;
+  async create(@Body() body: unknown, @Req() req: AppRequest, @Res() reply: FastifyReply): Promise<void> {
+    const parsed = parseChatRequest(body, this.config.defaultMaxTokens);
+    const gone = new AbortController();
+    // "close" also follows a complete reply, so only an unfinished one means the app has left.
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableFinished) gone.abort(new GatewayError(499, 'cancelled', 'The app disconnected'));
+    });
+
+    if (!parsed.stream) {
+      const { by, response } = await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal);
+      void reply.code(200).headers(headersFor(by)).send(response);
+      return;
+    }
+
+    const sink = new SseSink(reply, gone.signal);
+    try {
+      await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal, sink);
+      sink.end();
+    } catch (error) {
+      // Before the first token nothing is sent, so the error filter can still send a normal error.
+      if (!sink.started) throw error;
+      sink.fail(error);
+    }
+  }
+}
+
+const headersFor = (by: AnsweredBy) => ({
+  'x-gateway-model': by.model,
+  'x-gateway-fallback': String(by.fallback),
+});
+
+/** Writes a reply as server-sent events. */
+class SseSink implements StreamSink {
+  started = false;
+
+  constructor(
+    private readonly reply: FastifyReply,
+    private readonly gone: AbortSignal,
+  ) {}
+
+  start(by: AnsweredBy): void {
+    this.started = true;
+    this.reply.hijack();
+    this.reply.raw.writeHead(200, {
+      ...(this.reply.getHeaders() as Record<string, string>),
+      ...headersFor(by),
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+    });
+  }
+
+  /** Waits while the app is slower than the model, so a long answer does not pile up in memory. */
+  async write(data: unknown): Promise<void> {
+    this.gone.throwIfAborted();
+    if (this.reply.raw.write(`data: ${JSON.stringify(data)}\n\n`)) return;
+    await once(this.reply.raw, 'drain', { signal: this.gone }).catch((error: unknown) => {
+      this.gone.throwIfAborted();
+      throw error;
+    });
+  }
+
+  end(): void {
+    this.reply.raw.end('data: [DONE]\n\n');
+  }
+
+  /** Ends with an error and no [DONE], so the app cannot mistake half an answer for a whole one. */
+  fail(error: unknown): void {
+    if (this.reply.raw.destroyed) return;
+    this.reply.raw.end(`data: ${JSON.stringify(toOpenAiError(error).body)}\n\n`);
   }
 }

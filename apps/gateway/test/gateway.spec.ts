@@ -3,9 +3,8 @@ import { buildFakeProvider } from 'fake-provider';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/create-app.js';
-import { RedisService } from '../src/redis.js';
 import { UsageService } from '../src/usage/usage.service.js';
-import { ADMIN_KEY, createTestStores } from './helpers.js';
+import { ADMIN_KEY, clearKeys, createTestStores, testConfig } from './helpers.js';
 
 const SECRET = 'my order 4417 is late';
 const messages = [{ role: 'user', content: SECRET }];
@@ -22,18 +21,7 @@ describe('gateway', () => {
     db = stores.db;
     const fakeUrl = await fake.listen({ port: 0, host: '127.0.0.1' });
     await db.query(`UPDATE models SET base_url = $1 WHERE provider = 'fake'`, [fakeUrl]);
-    app = await createApp({
-      databaseUrl: stores.databaseUrl,
-      redisUrl: stores.redisUrl,
-      adminApiKey: ADMIN_KEY,
-      port: 0,
-      defaultModel: 'fake-a',
-      providerTimeoutMs: 300,
-      defaultMaxTokens: 500,
-      queueLimit: 5,
-      queueWaitMs: 200,
-      slotExpiryMarginMs: 500,
-    });
+    app = await createApp(testConfig(stores));
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
     main = await newApp({ requests_per_min: 10_000, tokens_per_min: 10_000_000, monthly_budget: 100 });
@@ -49,7 +37,9 @@ describe('gateway', () => {
     await fake.inject({ method: 'POST', url: '/control/reset' });
     // Finish the previous test's background writes first, or they would land in this one.
     await app.get(UsageService).flush();
+    await stores.logsSaved();
     await db.query('TRUNCATE requests, attempts');
+    await clearKeys(stores.redis, 'breaker:*');
   });
 
   const control = (payload: object) => fake.inject({ method: 'POST', url: '/control', payload });
@@ -73,9 +63,10 @@ describe('gateway', () => {
     Number(await stores.redis.get(`budget:{${id}}:${new Date().toISOString().slice(0, 7)}`));
   const rows = async () => {
     await app.get(UsageService).flush();
+    await stores.logsSaved();
     return db.query(`
       SELECT r.*, a.status AS attempt_status, a.error_type AS attempt_error, a.attempt_no
-      FROM requests r LEFT JOIN attempts a ON a.request_id = r.id`);
+      FROM requests r LEFT JOIN attempts a ON a.request_id = r.id ORDER BY a.attempt_no`);
   };
 
   it('answers and saves the request and attempt', async () => {
@@ -134,7 +125,7 @@ describe('gateway', () => {
   it.each([
     ['invalid JSON', '{"model":', 400],
     ['no messages', { model: 'fake-a' }, 400],
-    ['streaming', { model: 'fake-a', messages, stream: true }, 400],
+    ['a wrong "stream"', { model: 'fake-a', messages, stream: 'yes' }, 400],
     ['negative max_tokens', { model: 'fake-a', messages, max_tokens: -5 }, 400],
     ['negative max_completion_tokens', { model: 'fake-a', messages, max_completion_tokens: -5 }, 400],
     ['several answers', { model: 'fake-a', messages, n: 2 }, 400],
@@ -146,14 +137,14 @@ describe('gateway', () => {
     expect((await fake.inject('/control')).json().calls).toBe(0);
   });
 
-  it('still answers when the log cannot be saved', async () => {
+  it('answers when a log cannot be saved, and saves it later', async () => {
     const broken = vi
       .spyOn(app.get(DataSource), 'transaction')
       .mockRejectedValueOnce(new Error('database is down'));
     const res = await chat({ model: 'fake-a', messages });
     expect(res.statusCode).toBe(200);
-    expect(await rows()).toHaveLength(0);
-    expect(broken).toHaveBeenCalledOnce();
+    expect(await rows()).toHaveLength(1);
+    expect(broken).toHaveBeenCalledTimes(2);
     broken.mockRestore();
   });
 
@@ -291,15 +282,6 @@ describe('gateway', () => {
     it('caps replies that set no max_tokens', async () => {
       await control({ completionTokens: 5000 });
       expect((await chat({ model: 'fake-a', messages })).json().usage.completion_tokens).toBe(500);
-    });
-
-    it('returns 503 when Redis cannot be used', async () => {
-      const down = vi.spyOn(app.get(RedisService), 'run').mockRejectedValue(new Error('redis is down'));
-      const res = await chat({ model: 'fake-a', messages });
-      down.mockRestore();
-      expect(res.statusCode).toBe(503);
-      expect(res.json().error.code).toBe('limits_unavailable');
-      expect((await fake.inject('/control')).json().calls).toBe(0);
     });
   });
 });

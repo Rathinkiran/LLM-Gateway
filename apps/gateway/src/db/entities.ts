@@ -54,7 +54,7 @@ export class RequestEntity {
   @Column('text', { name: 'prompt_hash' }) promptHash: string;
   @Column('text') tier: string;
   @Column('text', { name: 'route_reason' }) routeReason: string;
-  /** The model that answered. Empty if none did. */
+  /** The model that gave the full answer. Empty if none did. */
   @Column('uuid', { name: 'final_model_id', nullable: true }) finalModelId: string | null;
   @Column('boolean', { name: 'cache_hit' }) cacheHit: boolean;
   @Column('text') status: Status;

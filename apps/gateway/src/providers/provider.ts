@@ -19,10 +19,20 @@ export interface ChatResponse {
   [key: string]: unknown;
 }
 
-/** One model that can be called. stream() joins this interface in week 3. */
+/** One piece of a streamed reply, in the OpenAI shape. */
+export interface ChatChunk {
+  model: string;
+  choices: { delta?: Record<string, unknown>; finish_reason?: string | null; [key: string]: unknown }[];
+  usage?: ChatResponse['usage'];
+  [key: string]: unknown;
+}
+
+/** One model that can be called. If the signal aborts, both methods throw the signal's own reason. */
 export interface ModelProvider {
   name: string;
   chat(req: ChatRequest, signal: AbortSignal): Promise<ChatResponse>;
+  /** Fails if the reply stops before the model says it is finished. */
+  stream(req: ChatRequest, signal: AbortSignal): AsyncIterable<ChatChunk>;
 }
 
 export type ProviderErrorType =

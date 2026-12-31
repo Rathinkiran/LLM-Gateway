@@ -14,39 +14,46 @@ const PROVIDER_STATUS: Record<ProviderErrorType, number> = {
   invalid_response: 502,
 };
 
-/** Sends every error in the OpenAI shape, so existing OpenAI clients can read it. */
+const logger = new Logger('Errors');
+
+/** Turns any error into the OpenAI shape, so existing OpenAI clients can read it. */
+export function toOpenAiError(error: unknown) {
+  let status = 500;
+  let message = 'Internal gateway error';
+  let code: string | null = null;
+  let retryAfter: string | number | undefined;
+
+  if (error instanceof ProviderError) {
+    status = PROVIDER_STATUS[error.type];
+    message = error.message;
+    code = `model_${error.type}`.replace('model_model_', 'model_');
+    retryAfter = error.retryAfter;
+  } else if (error instanceof HttpException) {
+    status = error.getStatus();
+    message = error.message;
+    if (error instanceof GatewayError) {
+      code = error.code;
+      retryAfter = error.retryAfterSeconds;
+    }
+  } else if (isClientError(error)) {
+    // Raised by Fastify itself, for example when the body is not valid JSON.
+    status = error.statusCode;
+    message = error.message;
+  } else {
+    logger.error(error instanceof Error ? error.stack : error);
+  }
+
+  const type = status === 429 ? 'rate_limit_error' : status < 500 ? 'invalid_request_error' : 'server_error';
+  return { status, retryAfter, body: { error: { message, type, param: null, code } } };
+}
+
 @Catch()
 export class OpenAiErrorFilter implements ExceptionFilter {
-  private readonly logger = new Logger(OpenAiErrorFilter.name);
-
   catch(error: unknown, host: ArgumentsHost): void {
     const reply = host.switchToHttp().getResponse<FastifyReply>();
-    let status = 500;
-    let message = 'Internal gateway error';
-    let code: string | null = null;
-
-    if (error instanceof ProviderError) {
-      status = PROVIDER_STATUS[error.type];
-      message = error.message;
-      code = `model_${error.type}`.replace('model_model_', 'model_');
-      if (error.retryAfter) reply.header('retry-after', error.retryAfter);
-    } else if (error instanceof HttpException) {
-      status = error.getStatus();
-      message = error.message;
-      if (error instanceof GatewayError) {
-        code = error.code;
-        if (error.retryAfterSeconds !== undefined) reply.header('retry-after', error.retryAfterSeconds);
-      }
-    } else if (isClientError(error)) {
-      // Raised by Fastify itself, for example when the body is not valid JSON.
-      status = error.statusCode;
-      message = error.message;
-    } else {
-      this.logger.error(error instanceof Error ? error.stack : error);
-    }
-
-    const type = status === 429 ? 'rate_limit_error' : status < 500 ? 'invalid_request_error' : 'server_error';
-    void reply.code(status).send({ error: { message, type, param: null, code } });
+    const { status, retryAfter, body } = toOpenAiError(error);
+    if (retryAfter !== undefined && retryAfter !== '') reply.header('retry-after', retryAfter);
+    void reply.code(status).send(body);
   }
 }
 

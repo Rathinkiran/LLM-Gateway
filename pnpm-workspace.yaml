@@ -1,2 +1,5 @@
 packages:
   - apps/*
+# Optional native speed-up for BullMQ. It works without it, so its install script is not run.
+allowBuilds:
+  msgpackr-extract: false
