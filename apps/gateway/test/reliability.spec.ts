@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACQUIRE } from '../src/admission/scripts.js';
 import { createApp } from '../src/create-app.js';
 import type { AppEntity } from '../src/db/entities.js';
 import { LocalLimits } from '../src/limits/local-limits.js';
@@ -269,6 +270,16 @@ describe('reliability', () => {
       await control('a', { rateTimeout: 0 });
       expect(by(await send())[1]).toBe('fake-a');
     });
+  });
+
+  it('keeps a long slot when a shorter one is taken after it', async () => {
+    const keys = ['active', 'queue', 'leases', 'counter'].map((part) => `slots:{test}:${part}`);
+    const acquire = (id: string, ms: number) => stores.redis.eval(ACQUIRE, 4, ...keys, id, 2, 5, ms, 1000);
+    expect(await acquire('long', 2000)).toBe('acquired');
+    expect(await acquire('short', 50)).toBe('acquired');
+    await wait(100);
+    expect(await acquire('next', 2000)).toBe('acquired');
+    expect(await acquire('too many', 2000)).toBe('waiting');
   });
 
   describe('streaming', () => {

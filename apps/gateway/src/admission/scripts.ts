@@ -26,7 +26,8 @@ if ahead < free then
   redis.call('ZREM', KEYS[2], id)
   redis.call('ZREM', KEYS[3], id)
   redis.call('ZADD', KEYS[1], now + slotMs, id)
-  redis.call('PEXPIRE', KEYS[1], slotMs)
+  -- Lifetimes differ, so the list must last as long as its longest slot.
+  if redis.call('PTTL', KEYS[1]) < slotMs then redis.call('PEXPIRE', KEYS[1], slotMs) end
   return 'acquired'
 end
 
