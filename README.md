@@ -94,7 +94,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 
 | Down | What the gateway does |
 | --- | --- |
-| Redis | Each gateway allows 10% of an app's limits and remaining budget (`OUTAGE_SHARE`). The spending is added back to Redis afterwards |
+| Redis | Each gateway allows 10% of an app's limits, and one fixed 10% share of its remaining budget for the whole outage (`OUTAGE_SHARE`). The spending is added back to Redis afterwards |
 | PostgreSQL | Keys used in the last 60 seconds keep working. Logs wait in a Redis queue and are saved later |
 | Both | Refuses requests with 503, because budgets cannot be checked |
 
@@ -170,5 +170,6 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 - Model prices are placeholders. Set real reference prices in the `models` table before quoting any savings.
 - Requests refused by a limit or budget are saved. Requests with invalid input or a bad key are not.
 - Spending during a Redis outage is lost from the budget if that gateway crashes before Redis is back. It stays in PostgreSQL.
+- Calls that were running when Redis failed are not in PostgreSQL yet, so they can take an app slightly over its budget during the outage.
 - Logs that wait in memory because both databases are down are lost if the gateway stops.
 - If a gateway crashes during a call, that request's reservation stays charged. This can waste a little budget but never overspends it.

@@ -85,6 +85,7 @@ export const testConfig = (stores: { databaseUrl: string; redisUrl: string }): C
   queueLimit: 5,
   queueWaitMs: 200,
   slotExpiryMarginMs: 500,
-  breakerOpenMs: 400,
+  // Longer than the longest retry delay, or a retry could already be the test call.
+  breakerOpenMs: 700,
   outageShare: 0.1,
 });

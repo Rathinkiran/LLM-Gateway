@@ -4,7 +4,7 @@ import { GatewayError } from '../gateway-error.js';
 import { RedisService } from '../redis.js';
 import { describeError } from '../timing.js';
 import { usdToNano, type Cost } from './cost.js';
-import { LocalLimits } from './local-limits.js';
+import { LocalLimits, type Outage } from './local-limits.js';
 import { ADD_SPENT, RESERVE, SETTLE } from './scripts.js';
 
 /** Keeps the exact Redis keys, so a request that crosses midnight on the last day settles in the right month. */
@@ -12,14 +12,14 @@ export interface Reservation {
   appId: string;
   reserved: Cost;
   keys: { requests: string; tokens: string; budget: string; reservation: string };
-  /** Made while Redis was down, so it must be settled locally even if Redis is back. */
-  local: boolean;
+  /** Set if made while Redis was down. Then it is settled locally, even if Redis is back. */
+  local?: Outage;
 }
 
 @Injectable()
 export class LimitsService implements OnModuleDestroy {
   private readonly logger = new Logger(LimitsService.name);
-  /** Spending that Redis has not heard of yet, by budget key. */
+  /** What Redis still has to add to each budget, by budget key. Negative for a refund. */
   private readonly owed = new Map<string, number>();
   private paying?: Promise<void>;
   private degraded = false;
@@ -56,7 +56,7 @@ export class LimitsService implements OnModuleDestroy {
       budget: `budget:{${app.id}}:${now.toISOString().slice(0, 7)}`,
       reservation: `reservation:{${app.id}}:${callId}`,
     };
-    const reservation: Reservation = { appId: app.id, reserved: max, keys, local: false };
+    const reservation: Reservation = { appId: app.id, reserved: max, keys };
     let result: [string, number];
     try {
       await this.payOwed();
@@ -68,12 +68,15 @@ export class LimitsService implements OnModuleDestroy {
     } catch (error) {
       if (!this.degraded) this.logger.warn(`Using strict local limits: ${describeError(error)}`);
       this.degraded = true;
-      await this.local.reserve(app, max, requests);
-      return { ...reservation, local: true };
+      const local = await this.local.reserve(app, max, requests);
+      // The full amount, so Redis also knows about calls that are still running when it comes back.
+      this.owe(keys.budget, max.nanoUsd);
+      return { ...reservation, local };
     }
 
     if (this.degraded) this.logger.log('Using shared limits again');
     this.degraded = false;
+    this.local.endOutage(app.id);
     const [outcome, waitMs] = result;
     const waitSeconds = Math.max(1, Math.ceil(waitMs / 1000));
     switch (outcome) {
@@ -99,8 +102,8 @@ export class LimitsService implements OnModuleDestroy {
    */
   async settle({ appId, reserved, keys, local }: Reservation, used: Cost): Promise<void> {
     if (local) {
-      this.local.settle(appId, reserved, used);
-      if (used.nanoUsd > 0) this.owed.set(keys.budget, (this.owed.get(keys.budget) ?? 0) + used.nanoUsd);
+      this.local.settle(appId, local, reserved, used);
+      this.owe(keys.budget, used.nanoUsd - reserved.nanoUsd);
       return;
     }
     try {
@@ -110,6 +113,12 @@ export class LimitsService implements OnModuleDestroy {
     }
   }
 
+  private owe(budgetKey: string, nanoUsd: number): void {
+    const total = (this.owed.get(budgetKey) ?? 0) + nanoUsd;
+    if (total === 0) this.owed.delete(budgetKey);
+    else this.owed.set(budgetKey, total);
+  }
+
   /** Adds spending from an outage to the Redis budget. Requests wait for it, so none can slip in before. */
   private payOwed(): Promise<void> {
     if (this.paying) return this.paying;
@@ -117,9 +126,7 @@ export class LimitsService implements OnModuleDestroy {
     this.paying = (async () => {
       for (const [key, nanoUsd] of [...this.owed]) {
         await this.redis.run(ADD_SPENT, [key], [nanoUsd]);
-        const rest = this.owed.get(key)! - nanoUsd;
-        if (rest > 0) this.owed.set(key, rest);
-        else this.owed.delete(key);
+        this.owe(key, -nanoUsd);
       }
     })().finally(() => (this.paying = undefined));
     return this.paying;

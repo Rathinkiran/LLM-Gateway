@@ -11,14 +11,23 @@ interface Bucket {
   at: number;
 }
 
+/** What one app may spend, and has taken, through this gateway during one Redis outage. */
+export interface Outage {
+  allowance: number;
+  taken: number;
+}
+
 /**
- * Stands in for Redis during an outage. Gateways cannot see each other then, so each one allows only
- * a small share of an app's limits. Up to 1 / share gateways together still stay inside the budget.
+ * Stands in for Redis during an outage. Gateways cannot see each other then, so each one gets a fixed
+ * share of what is left of an app's budget, and never more until Redis is back. That way up to
+ * 1 / share gateways cannot spend the same money. Calls that were already running when Redis failed
+ * are not in PostgreSQL yet, so only those can still take an app over its budget.
  */
 @Injectable()
 export class LocalLimits {
   private readonly buckets = new Map<string, Bucket>();
-  /** Money taken by this gateway that is not in PostgreSQL yet, per app. */
+  private readonly outages = new Map<string, Outage>();
+  /** Money taken here that is not in PostgreSQL yet, per app. Needed if a second outage follows quickly. */
   private readonly unsaved = new Map<string, number>();
 
   constructor(
@@ -26,32 +35,37 @@ export class LocalLimits {
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
-  async reserve(app: AppEntity, max: Cost, requests: number): Promise<void> {
+  async reserve(app: AppEntity, max: Cost, requests: number): Promise<Outage> {
     const requestLimit = Math.max(1, app.requestsPerMin * this.config.outageShare);
     const tokenLimit = app.tokensPerMin * this.config.outageShare;
     if (max.tokens > tokenLimit) throw unavailable('This request is too large while limits are reduced');
 
-    // Noted before the query starts, so a cost that is saved meanwhile is counted twice and never missed.
-    const unsavedBefore = this.unsaved.get(app.id) ?? 0;
-    this.addUnsaved(app.id, max.nanoUsd);
-    try {
-      const left = usdToNano(app.monthlyBudget) - (await this.spentThisMonth(app.id));
-      if (unsavedBefore + max.nanoUsd > left * this.config.outageShare) {
-        throw unavailable('Not enough budget left while limits are reduced');
-      }
-      const requestBucket = this.bucket(`${app.id}:requests`, requestLimit);
-      const tokenBucket = this.bucket(`${app.id}:tokens`, tokenLimit);
-      if (requestBucket.level < requests) throw tooFast('requests', requestLimit, requests - requestBucket.level);
-      if (tokenBucket.level < max.tokens) throw tooFast('tokens', tokenLimit, max.tokens - tokenBucket.level);
-      requestBucket.level -= requests;
-      tokenBucket.level -= max.tokens;
-    } catch (error) {
-      this.addUnsaved(app.id, -max.nanoUsd);
-      throw error;
+    // Read before the query starts, so a cost that is saved meanwhile is counted twice and never missed.
+    const unsaved = this.unsaved.get(app.id) ?? 0;
+    // Asked every time, because without PostgreSQL there is no safe place left for the log.
+    const spent = await this.spentThisMonth(app.id);
+    let outage = this.outages.get(app.id);
+    if (!outage) {
+      const left = usdToNano(app.monthlyBudget) - spent - unsaved;
+      this.outages.set(app.id, (outage = { allowance: left * this.config.outageShare, taken: 0 }));
     }
+
+    if (outage.taken + max.nanoUsd > outage.allowance) {
+      throw unavailable('Not enough budget left while limits are reduced');
+    }
+    const requestBucket = this.bucket(`${app.id}:requests`, requestLimit);
+    const tokenBucket = this.bucket(`${app.id}:tokens`, tokenLimit);
+    if (requestBucket.level < requests) throw tooFast('requests', requestLimit, requests - requestBucket.level);
+    if (tokenBucket.level < max.tokens) throw tooFast('tokens', tokenLimit, max.tokens - tokenBucket.level);
+    requestBucket.level -= requests;
+    tokenBucket.level -= max.tokens;
+    outage.taken += max.nanoUsd;
+    this.addUnsaved(app.id, max.nanoUsd);
+    return outage;
   }
 
-  settle(appId: string, max: Cost, used: Cost): void {
+  settle(appId: string, outage: Outage, max: Cost, used: Cost): void {
+    outage.taken += used.nanoUsd - max.nanoUsd;
     this.addUnsaved(appId, used.nanoUsd - max.nanoUsd);
     const bucket = this.buckets.get(`${appId}:tokens`);
     if (bucket) bucket.level += max.tokens - used.tokens;
@@ -60,6 +74,11 @@ export class LocalLimits {
   /** Call once the cost is in PostgreSQL, where spentThisMonth() finds it. */
   saved(appId: string, nanoUsd: number): void {
     this.addUnsaved(appId, -nanoUsd);
+  }
+
+  /** Redis works again, so the next outage starts with a new allowance. */
+  endOutage(appId: string): void {
+    this.outages.delete(appId);
   }
 
   private addUnsaved(appId: string, nanoUsd: number): void {

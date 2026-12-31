@@ -22,8 +22,10 @@ export class ChatController {
     const gone = new AbortController();
     // "close" also follows a complete reply, so only an unfinished one means the app has left.
     reply.raw.once('close', () => {
-      if (!reply.raw.writableFinished) gone.abort(new GatewayError(499, 'cancelled', 'The app disconnected'));
+      if (!reply.raw.writableFinished) gone.abort(left());
     });
+    // The app may have left while its key was checked, before this listener existed.
+    if (reply.raw.destroyed) gone.abort(left());
 
     if (!parsed.stream) {
       const { by, response } = await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal);
@@ -31,7 +33,7 @@ export class ChatController {
       return;
     }
 
-    const sink = new SseSink(reply, gone.signal);
+    const sink = new SseSink(reply);
     try {
       await this.chat.answer(req.gatewayApp, req.id, parsed, gone.signal, sink);
       sink.end();
@@ -43,6 +45,8 @@ export class ChatController {
   }
 }
 
+const left = () => new GatewayError(499, 'cancelled', 'The app disconnected');
+
 const headersFor = (by: AnsweredBy) => ({
   'x-gateway-model': by.model,
   'x-gateway-fallback': String(by.fallback),
@@ -52,10 +56,7 @@ const headersFor = (by: AnsweredBy) => ({
 class SseSink implements StreamSink {
   started = false;
 
-  constructor(
-    private readonly reply: FastifyReply,
-    private readonly gone: AbortSignal,
-  ) {}
+  constructor(private readonly reply: FastifyReply) {}
 
   start(by: AnsweredBy): void {
     this.started = true;
@@ -68,12 +69,15 @@ class SseSink implements StreamSink {
     });
   }
 
-  /** Waits while the app is slower than the model, so a long answer does not pile up in memory. */
-  async write(data: unknown): Promise<void> {
-    this.gone.throwIfAborted();
+  /**
+   * Waits while the app is slower than the model, so a long answer does not pile up in memory.
+   * The signal ends the wait, so an app that stops reading cannot hold a slot forever.
+   */
+  async write(data: unknown, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     if (this.reply.raw.write(`data: ${JSON.stringify(data)}\n\n`)) return;
-    await once(this.reply.raw, 'drain', { signal: this.gone }).catch((error: unknown) => {
-      this.gone.throwIfAborted();
+    await once(this.reply.raw, 'drain', { signal }).catch((error: unknown) => {
+      signal.throwIfAborted();
       throw error;
     });
   }
@@ -85,6 +89,8 @@ class SseSink implements StreamSink {
   /** Ends with an error and no [DONE], so the app cannot mistake half an answer for a whole one. */
   fail(error: unknown): void {
     if (this.reply.raw.destroyed) return;
-    this.reply.raw.end(`data: ${JSON.stringify(toOpenAiError(error).body)}\n\n`);
+    // An app that has stopped reading would never receive the error either.
+    if (this.reply.raw.writableNeedDrain) this.reply.raw.destroy();
+    else this.reply.raw.end(`data: ${JSON.stringify(toOpenAiError(error).body)}\n\n`);
   }
 }

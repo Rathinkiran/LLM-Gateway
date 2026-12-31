@@ -58,7 +58,7 @@ export function loadConfig(): Config {
       .filter(Boolean),
     requestDeadlineMs: positiveInt('REQUEST_DEADLINE_MS', 60_000),
     providerTimeoutMs: positiveInt('PROVIDER_TIMEOUT_MS', 40_000),
-    defaultMaxTokens: positiveInt('DEFAULT_MAX_TOKENS', 1024),
+    defaultMaxTokens: positiveInt('DEFAULT_MAX_TOKENS', 768),
     queueLimit: positiveInt('QUEUE_LIMIT', 20),
     queueWaitMs: positiveInt('QUEUE_WAIT_MS', 10_000),
     slotExpiryMarginMs: positiveInt('SLOT_EXPIRY_MARGIN_MS', 30_000),

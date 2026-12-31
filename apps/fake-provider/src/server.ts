@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 /** What the fake model should do. Rates are 0 to 1, and the failure rates must not add up to more than 1. */
@@ -223,7 +224,8 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
         reply.raw.destroy();
         return;
       }
-      sendDelta({ content: word });
+      // Waits for a slow reader, like a real server does.
+      if (!sendDelta({ content: word })) await once(reply.raw, 'drain', { signal: gone.signal }).catch(() => {});
     }
     sendDelta({}, finishReason);
     if (usage && req.body.stream_options?.include_usage) send({ choices: [], usage });

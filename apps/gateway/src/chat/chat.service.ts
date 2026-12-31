@@ -43,7 +43,7 @@ export interface AnsweredBy {
 /** Receives a streamed reply. start() is called once, just before the first chunk. */
 export interface StreamSink {
   start(by: AnsweredBy): void;
-  write(chunk: ChatChunk): Promise<void>;
+  write(chunk: ChatChunk, signal: AbortSignal): Promise<void>;
 }
 
 /** Everything one request keeps between its model calls. */
@@ -151,6 +151,7 @@ export class ChatService {
   /** Tries each model in order, with at most one retry each, until one answers. */
   private async tryModels(run: Run, failures: string[]) {
     let lastError: unknown;
+    let retryAfter = Infinity;
     for (const model of run.models) {
       for (let retries = 0; ; retries++) {
         try {
@@ -164,11 +165,13 @@ export class ChatService {
           await pause(wait, run.signal);
         }
       }
+      const wait = lastError instanceof GatewayError ? lastError.retryAfterSeconds : undefined;
+      retryAfter = Math.min(retryAfter, wait ?? 1);
       failures.push(`${model.name} failed: ${errorTypeOf(lastError)}`);
     }
     // With a single model, its own error says more than "all models failed".
     if (run.models.length === 1) throw lastError;
-    throw new GatewayError(503, 'all_models_failed', 'No model could answer this request right now', 1);
+    throw new GatewayError(503, 'all_models_failed', 'No model could answer this request right now', retryAfter);
   }
 
   /** One call to one model: reserve, take a slot, call, then give back the slot and the unused reservation. */
@@ -240,7 +243,7 @@ export class ChatService {
           run.firstTokenMs = msSince(run.startedAt);
           run.sink.start(answeredBy(run, model));
         }
-        for (const ready of held.splice(0)) await run.sink.write(ready);
+        for (const ready of held.splice(0)) await run.sink.write(ready, run.signal);
       }
       return { response: undefined, usage };
     } finally {
@@ -289,8 +292,8 @@ function hasOutput(chunk: ChatChunk): boolean {
 function withoutUsage(sink: StreamSink): StreamSink {
   return {
     start: (by) => sink.start(by),
-    write: async ({ usage, ...chunk }) => {
-      if (chunk.choices.length > 0) await sink.write(chunk);
+    write: async ({ usage, ...chunk }, signal) => {
+      if (chunk.choices.length > 0) await sink.write(chunk, signal);
     },
   };
 }

@@ -1,7 +1,7 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { buildFakeProvider } from 'fake-provider';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACQUIRE } from '../src/admission/scripts.js';
@@ -236,12 +236,12 @@ describe('reliability', () => {
       expect(await errorCode(direct)).toBe('model_unavailable');
 
       // Still broken: the test call fails, its retry is refused, and the pause starts again.
-      await wait(450);
+      await wait(750);
       expect(by(await send())[1]).toBe('fake-b');
       expect((await stats('a')).calls).toBe(11);
 
       await control('a', { rate500: 0, delayMs: 150 });
-      await wait(450);
+      await wait(750);
       const results = await Promise.all(Array.from({ length: 20 }, () => send()));
       expect(results.filter((res) => res.headers.get('x-gateway-model') === 'fake-a')).toHaveLength(1);
       expect((await stats('a')).calls).toBe(12);
@@ -252,7 +252,7 @@ describe('reliability', () => {
       await control('a', { rate500: 1 });
       for (let i = 0; i < 5; i++) await send();
       await control('a', { rate500: 0, delayMs: 200 });
-      await wait(450);
+      await wait(750);
       const leaving = new AbortController();
       const cancelled = send({}, { signal: leaving.signal });
       await expect.poll(async () => (await stats('a')).active).toBe(1);
@@ -385,6 +385,28 @@ describe('reliability', () => {
       expect(nano(requests[0])).toBeGreaterThan(500 * 200);
     });
 
+    it('frees the slot of an app that stops reading', async () => {
+      await stores.db.query(`UPDATE models SET max_slots = 1 WHERE name = 'fake-a'`);
+      await control('a', { completionTokens: 300_000 });
+      const { id, key } = await newApp({});
+      const body = JSON.stringify({ model: 'fake-a', stream: true, max_tokens: 300_000, messages });
+      const { port, hostname } = new URL(url);
+      const socket = connect(Number(port), hostname);
+      socket.pause();
+      socket.on('error', () => {});
+      socket.write(
+        `POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${key}\r\n` +
+          `content-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`,
+      );
+      await expect.poll(async () => (await stats('a')).calls).toBe(1);
+      await wait(1700);
+      await control('a', { completionTokens: 0 });
+      expect((await send({ model: 'fake-a' })).status).toBe(200);
+      const { requests } = await saved();
+      expect(requests.find((row: any) => row.app_id === id)).toMatchObject({ error_type: 'deadline_exceeded' });
+      socket.destroy();
+    });
+
     it('charges nothing when the app leaves the queue', async () => {
       await stores.db.query(`UPDATE models SET max_slots = 1 WHERE name = 'fake-a'`);
       await control('a', { delayMs: 200 });
@@ -475,24 +497,52 @@ describe('reliability', () => {
     });
 
     it('never lets ten gateways overspend a budget without Redis', async () => {
-      const maxNano = 1_000_000;
+      const callNano = 1_000_000;
+      const max = { tokens: 1, nanoUsd: callNano };
       const { id } = await newApp({});
-      const budgetNano = 20 * maxNano;
-      const owner = {
-        id,
-        requestsPerMin: 1e6,
-        tokensPerMin: 1e9,
-        monthlyBudget: String(budgetNano / 1e9),
-      } as AppEntity;
+      const owner = { id, requestsPerMin: 1e6, tokensPerMin: 1e9, monthlyBudget: '0.1' } as AppEntity; // 100 calls
       const gateways = Array.from({ length: 10 }, () => new LocalLimits(stores.db, testConfig(stores)));
-      const allowed = await Promise.all(
-        gateways.flatMap((gateway) =>
-          Array.from({ length: 10 }, () =>
-            gateway.reserve(owner, { tokens: 1, nanoUsd: maxNano }, 1).then(() => true, () => false),
-          ),
-        ),
-      );
-      expect(allowed.filter(Boolean)).toHaveLength(20);
+      const tryAll = async (gateway: LocalLimits, calls: number) =>
+        (await Promise.allSettled(Array.from({ length: calls }, () => gateway.reserve(owner, max, 1)))).flatMap(
+          (result) => (result.status === 'fulfilled' ? [result.value] : []),
+        );
+
+      const running = await tryAll(gateways[0], 30); // Still running at the end, so nobody else can see it.
+      let started = running.length;
+      for (let round = 0; round < 3; round++) {
+        for (const gateway of gateways.slice(1)) {
+          for (const outage of await tryAll(gateway, 15)) {
+            started++;
+            gateway.settle(id, outage, max, max);
+            await stores.db.query(
+              `INSERT INTO requests (id, app_id, prompt_hash, tier, route_reason, status, input_tokens, output_tokens, estimated_cost, latency_ms)
+               VALUES (gen_random_uuid(), $1, '', '', '', 'success', 0, 0, $2, 0)`,
+              [id, callNano / 1e9],
+            );
+            gateway.saved(id, callNano);
+          }
+        }
+      }
+      expect(running).toHaveLength(10);
+      expect(started).toBeGreaterThan(40);
+      expect(started).toBeLessThanOrEqual(100);
+    });
+
+    it('tells Redis about calls that are still running when it comes back', async () => {
+      const { id, key } = await newApp({});
+      const repair = breakRedis();
+      await control('a', { delayMs: 280 });
+      const answer = send({}, { key });
+      await expect.poll(async () => (await stats('a')).active).toBe(1);
+      repair();
+      // Another request makes the gateway tell Redis at once: one full reservation, plus its own.
+      const other = send({}, { key });
+      await expect.poll(() => spentNano(id), { interval: 10 }).toBeGreaterThan(2 * 500 * 200);
+      expect((await answer).status).toBe(200);
+      expect((await other).status).toBe(200);
+      const { requests } = await saved();
+      const total = requests.reduce((sum: number, row: any) => sum + nano(row), 0);
+      await expect.poll(() => spentNano(id), { timeout: 3000 }).toBe(total);
     });
   });
 
