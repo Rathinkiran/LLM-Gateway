@@ -77,7 +77,8 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   }
 
   request(r: RequestMetrics): void {
-    const model = r.model ?? 'none';
+    // Hits get their own line. Counted as the model, they would make it look much faster than it is.
+    const model = r.cache === 'hit' ? 'cache' : (r.model ?? 'none');
     this.duration.observe({ model, status: r.status }, r.seconds);
     if (r.firstTokenSeconds !== undefined) this.firstToken.observe({ model }, r.firstTokenSeconds);
     this.cost.inc({ app: r.app }, r.costUsd);

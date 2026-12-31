@@ -287,6 +287,8 @@ export class ChatService {
           if (req !== run.req || cutOff) break;
           req = repairRequest(run.req, response, problem);
         } catch (error) {
+          // A repair is longer than the request, so it can be too large although the request was not.
+          if (req !== run.req && errorTypeOf(error) === 'request_too_large') break;
           if (run.streaming || !shouldTryNextModel(error)) throw error;
           run.signal.throwIfAborted();
           lastError = error;

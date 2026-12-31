@@ -29,6 +29,8 @@ function compile(schema: unknown): (value: unknown) => string | undefined {
   const ajv = String(schema.$schema ?? '').includes('draft-07') ? new Ajv(options) : new Ajv2020(options);
   try {
     const validate = ajv.compile(schema);
+    // An async schema returns a promise, which would count as valid and crash the gateway when it rejects.
+    if ('$async' in validate) throw new Error('"$async" is not supported');
     return (value) => (validate(value) ? undefined : ajv.errorsText(validate.errors, { dataVar: 'answer' }));
   } catch (error) {
     throw new BadRequestException(`The JSON Schema is not valid: ${(error as Error).message}`);

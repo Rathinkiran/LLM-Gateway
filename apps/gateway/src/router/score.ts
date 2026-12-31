@@ -3,6 +3,8 @@ import type { ChatRequest } from '../providers/provider.js';
 const LONG_PROMPT_TOKENS = 1500;
 /** Prompts longer than this are not "short", even if they ask for a simple task. */
 const SHORT_PROMPT_TOKENS = 300;
+/** Characters read from the start and from the end of a long prompt. */
+const SAMPLE = 2000;
 export const HARD_SCORE = 2;
 
 const CODE = [
@@ -25,14 +27,16 @@ export function scoreRequest(req: ChatRequest): { score: number; reason: string 
     .filter((message) => message.role === 'user')
     .map((message) => textOf(message.content))
     .join('\n');
+  // Enough to judge by. Some patterns get very slow on long repetitive text.
+  const sample = text.length > 2 * SAMPLE ? `${text.slice(0, SAMPLE)}\n${text.slice(-SAMPLE)}` : text;
   const tokens = estimateTokens(req.messages);
 
   const signals: [string, number][] = [];
   if (tokens > LONG_PROMPT_TOKENS) signals.push(['long prompt', 2]);
-  if (CODE.some((pattern) => pattern.test(text))) signals.push(['code', 2]);
-  if (REASONING.test(text)) signals.push(['reasoning', 2]);
+  if (CODE.some((pattern) => pattern.test(sample))) signals.push(['code', 2]);
+  if (REASONING.test(sample)) signals.push(['reasoning', 2]);
   if (wantsNestedJson(req.response_format)) signals.push(['nested JSON', 1]);
-  if (tokens < SHORT_PROMPT_TOKENS && SIMPLE_TASK.test(text)) signals.push(['simple task', -2]);
+  if (tokens < SHORT_PROMPT_TOKENS && SIMPLE_TASK.test(sample)) signals.push(['simple task', -2]);
 
   const score = signals.reduce((sum, [, points]) => sum + points, 0);
   const names = signals.map(([name]) => name).join(', ');

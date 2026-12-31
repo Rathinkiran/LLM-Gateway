@@ -140,7 +140,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 pnpm monitoring:up    # Prometheus and Grafana, both only on this computer
 ```
 
-Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
+Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Cache hits have their own `cache` line, so they do not make a model look faster. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
 
 ## Admin endpoints
 
@@ -211,7 +211,7 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 - Prompt text is never stored, only its SHA-256 hash and token count. Cached answers are stored in Redis, and on its disk, for one hour.
 - Model prices are placeholders. Set real reference prices in the `models` table before quoting any savings.
-- Every request from a known app is saved, even if it is refused. Requests with a wrong key are only counted, so strangers cannot fill the database.
+- Requests from a known app are saved even if they are refused, except a body that is not JSON at all or is over 1 MB. Requests with a wrong key are only counted, so strangers cannot fill the database.
 - JSON Schemas come from apps, and a slow `pattern` in one could hold up the gateway. Give keys only to apps you trust.
 - Spending during a Redis outage is lost from the budget if that gateway crashes before Redis is back. It stays in PostgreSQL.
 - Calls that were running when Redis failed are not in PostgreSQL yet, so they can take an app slightly over its budget during the outage.

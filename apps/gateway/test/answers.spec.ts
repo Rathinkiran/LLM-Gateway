@@ -237,6 +237,12 @@ describe('cache, routing and format checks', () => {
       expect(score(content, extra).reason).toBe(reason);
     });
 
+    it('stays fast on long repetitive text', () => {
+      const start = performance.now();
+      for (const text of ['SELECT ', 'const a ', '\n   at x', '   \n']) score(text.repeat(100_000));
+      expect(performance.now() - start).toBeLessThan(500);
+    });
+
     it('ignores the system prompt', () => {
       const messages = [
         { role: 'system', content: 'Plan and compare carefully.' },
@@ -281,6 +287,15 @@ describe('cache, routing and format checks', () => {
       expect((await saved()).requests[0].route_reason).toBe('score=0; fake-a failed: invalid_format');
     });
 
+    it('moves on when only the repair is too large for the app', async () => {
+      const body = { ...json(), max_tokens: 100 };
+      const request = { model: 'auto', messages: [{ role: 'user', content: 'hi' }], ...body };
+      const { key } = await newApp({ tokens_per_min: Buffer.byteLength(JSON.stringify(request)) + 256 + 100 + 20 });
+      await control('fake-a', { brokenJsonNext: 1 });
+      const res = await send({ ...body, model: 'fake-a' }, { key });
+      expect([res.status, ((await res.json()) as any).error.code]).toEqual([502, 'model_invalid_format']);
+    });
+
     it('does not repair an answer that was cut off', async () => {
       const res = await send({ ...json(), model: 'fake-a', max_tokens: 3 });
       expect(res.status).toBe(502);
@@ -314,6 +329,7 @@ describe('cache, routing and format checks', () => {
       ['no schema', { response_format: { type: 'json_schema' } }],
       ['a bad schema', json({ type: 'banana' })],
       ['a schema from another site', json({ $ref: 'https://example.com/schema.json' })],
+      ['an async schema', json({ $async: true, type: 'object', required: ['total'] })],
       ['a huge schema', json({ description: 'x'.repeat(70_000) })],
     ])('refuses %s before calling a model, and saves that', async (_name, body) => {
       expect((await send(body)).status).toBe(400);
@@ -398,6 +414,25 @@ describe('cache, routing and format checks', () => {
 
     vi.spyOn(app.get(RedisService), 'run').mockRejectedValue(new Error('Redis is down'));
     expect(await app.get(MetricsService).read()).toContain('gateway_queue_depth{');
+  });
+
+  it('counts cache hits apart from the model', async () => {
+    const count = async (metric: string, model: string) => {
+      const line = (await app.get(MetricsService).read())
+        .split('\n')
+        .find((text) => text.startsWith(`${metric}_count{model="${model}"`));
+      return Number(line?.split(' ').at(-1) ?? 0);
+    };
+    const all = () =>
+      Promise.all(
+        ['gateway_request_duration_seconds', 'gateway_first_token_seconds'].flatMap((metric) => [
+          count(metric, 'fake-a'),
+          count(metric, 'cache'),
+        ]),
+      );
+    const before = await all();
+    for (let i = 0; i < 2; i++) await (await send({ temperature: 0, stream: true })).text();
+    expect((await all()).map((value, i) => value - before[i])).toEqual([1, 1, 1, 1]);
   });
 
   it('joins and splits streams with tool calls and thinking', () => {
