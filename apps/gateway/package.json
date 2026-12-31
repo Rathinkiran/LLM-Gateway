@@ -1,0 +1,34 @@
+{
+  "name": "gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nest build",
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "db:migrate": "node --env-file-if-exists=../../.env dist/db/migrate.js",
+    "test": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.8.0",
+    "@nestjs/core": "^12.8.0",
+    "@nestjs/platform-fastify": "^12.8.0",
+    "@nestjs/typeorm": "^12.0.4",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "typeorm": "^1.1.4",
+    "undici": "^8.14.1"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.1.0",
+    "@nestjs/testing": "^12.8.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.0.0",
+    "fake-provider": "workspace:*",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.0",
+    "vitest": "^5.1.2"
+  }
+}

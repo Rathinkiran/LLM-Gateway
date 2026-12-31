@@ -1,0 +1,16 @@
+{
+  "name": "llm-gateway",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "engines": { "node": ">=24.11" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d --wait",
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "db:migrate": "pnpm --filter gateway db:migrate",
+    "start:fake": "pnpm --filter fake-provider start",
+    "start:gateway": "pnpm --filter gateway start",
+    "test": "pnpm build && pnpm -r test"
+  }
+}
