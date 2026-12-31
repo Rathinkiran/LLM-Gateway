@@ -1,5 +1,29 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn, PrimaryGeneratedColumn } from 'typeorm';
 
+@Entity('apps')
+export class AppEntity {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column('text') name: string;
+  @Column('integer', { name: 'requests_per_min' }) requestsPerMin: number;
+  @Column('integer', { name: 'tokens_per_min' }) tokensPerMin: number;
+  /** USD. PostgreSQL returns numeric as a string. */
+  @Column('numeric', { name: 'monthly_budget' }) monthlyBudget: string;
+  /** Used by the cache in week 4. */
+  @Column('boolean', { name: 'cache_enabled', default: true }) cacheEnabled: boolean;
+}
+
+@Entity('api_keys')
+export class ApiKeyEntity {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column('uuid', { name: 'app_id' }) appId: string;
+  /** SHA-256 of the key. The key itself is never stored. */
+  @Column('text', { name: 'key_hash', unique: true }) keyHash: string;
+  /** First characters of the key, so people can tell keys apart. */
+  @Column('text') prefix: string;
+  @Column('timestamptz', { name: 'expires_at', nullable: true }) expiresAt: Date | null;
+  @Column('timestamptz', { name: 'revoked_at', nullable: true }) revokedAt: Date | null;
+}
+
 @Entity('models')
 export class ModelEntity {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -25,7 +49,7 @@ export type Status = 'success' | 'error';
 @Entity('requests')
 export class RequestEntity {
   @PrimaryColumn('uuid') id: string;
-  /** Empty until apps and keys exist (week 2). */
+  /** Empty only for rows saved before apps existed. */
   @Column('uuid', { name: 'app_id', nullable: true }) appId: string | null;
   @Column('text', { name: 'prompt_hash' }) promptHash: string;
   @Column('text') tier: string;
@@ -34,9 +58,12 @@ export class RequestEntity {
   @Column('uuid', { name: 'final_model_id', nullable: true }) finalModelId: string | null;
   @Column('boolean', { name: 'cache_hit' }) cacheHit: boolean;
   @Column('text') status: Status;
+  /** Why the request failed. Needed because a request refused by the queue has no attempts. */
+  @Column('text', { name: 'error_type', nullable: true }) errorType: string | null;
   @Column('integer', { name: 'input_tokens' }) inputTokens: number;
   @Column('integer', { name: 'output_tokens' }) outputTokens: number;
   @Column('numeric', { name: 'estimated_cost' }) estimatedCost: string;
+  /** Includes time spent waiting for a slot. attempts.latency_ms does not. */
   @Column('integer', { name: 'latency_ms' }) latencyMs: number;
   @Column('integer', { name: 'first_token_ms', nullable: true }) firstTokenMs: number | null;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' }) createdAt: Date;

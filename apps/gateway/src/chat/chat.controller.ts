@@ -1,10 +1,11 @@
-import { Body, Controller, HttpCode, Post, Req, Res } from '@nestjs/common';
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import { Body, Controller, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
+import { ApiKeyGuard, type AppRequest } from '../auth/api-key.guard.js';
 import type { ChatResponse } from '../providers/provider.js';
 import { ChatService } from './chat.service.js';
-import { parseChatRequest } from './parse-chat-request.js';
 
 @Controller('v1/chat/completions')
+@UseGuards(ApiKeyGuard)
 export class ChatController {
   constructor(private readonly chat: ChatService) {}
 
@@ -12,10 +13,10 @@ export class ChatController {
   @HttpCode(200)
   async create(
     @Body() body: unknown,
-    @Req() req: FastifyRequest,
+    @Req() req: AppRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<ChatResponse> {
-    const response = await this.chat.complete(req.id, parseChatRequest(body));
+    const response = await this.chat.complete(req.gatewayApp, req.id, body);
     reply.header('x-gateway-model', response.model);
     return response;
   }

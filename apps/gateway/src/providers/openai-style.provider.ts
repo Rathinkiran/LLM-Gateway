@@ -49,9 +49,6 @@ export class OpenAiStyleProvider implements ModelProvider {
   }
 
   private normalise(body: Record<string, unknown>, choices: unknown[]): ChatResponse {
-    const usage = (body.usage ?? {}) as Partial<ChatResponse['usage']>;
-    const prompt = usage.prompt_tokens ?? 0;
-    const completion = usage.completion_tokens ?? 0;
     return {
       ...body,
       id: String(body.id ?? ''),
@@ -59,10 +56,19 @@ export class OpenAiStyleProvider implements ModelProvider {
       created: Number(body.created ?? Math.floor(Date.now() / 1000)),
       model: this.name,
       choices,
-      usage: { ...usage, prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion },
+      usage: readUsage(body.usage),
     };
   }
 }
+
+/** Returns undefined unless both counts are real, so a missing count is never mistaken for a free call. */
+function readUsage(value: unknown): ChatResponse['usage'] {
+  const usage = value as ChatResponse['usage'] | null;
+  if (!usage || !isCount(usage.prompt_tokens) || !isCount(usage.completion_tokens)) return undefined;
+  return { ...usage, total_tokens: usage.prompt_tokens + usage.completion_tokens };
+}
+
+const isCount = (value: unknown) => Number.isInteger(value) && (value as number) >= 0;
 
 function parseObject(text: string): Record<string, unknown> | undefined {
   try {

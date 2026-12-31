@@ -54,6 +54,20 @@ describe('fake provider', () => {
     expect((await control({ rate429: 0.6, rate500: 0.6 })).statusCode).toBe(400);
   });
 
+  it('obeys max_tokens', async () => {
+    await control({ completionTokens: 100 });
+    const short = (await chat({ max_tokens: 10 })).json();
+    expect(short.usage.completion_tokens).toBe(10);
+    expect(short.choices[0].finish_reason).toBe('length');
+    expect((await chat()).json().usage.completion_tokens).toBe(100);
+  });
+
+  it('reports the most requests handled at once', async () => {
+    await control({ delayMs: 30 });
+    await Promise.all([chat(), chat(), chat()]);
+    expect((await app.inject('/control')).json()).toMatchObject({ active: 0, peakActive: 3 });
+  });
+
   it('resets', async () => {
     await control({ rate500: 1 });
     await chat();

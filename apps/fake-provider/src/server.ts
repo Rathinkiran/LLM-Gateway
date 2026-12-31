@@ -12,6 +12,10 @@ export interface Behaviour {
   rateTimeout: number;
   /** Replies normally, but the message content is JSON cut off halfway. */
   rateBrokenJson: number;
+  /** Reply length in tokens, still capped by the request's max_tokens. 0 keeps the short default reply. */
+  completionTokens: number;
+  /** Leaves token usage out of the reply. */
+  omitUsage: boolean;
   /** Drops every connection, like a crashed server. */
   down: boolean;
 }
@@ -23,6 +27,8 @@ const HEALTHY: Behaviour = {
   rate500: 0,
   rateTimeout: 0,
   rateBrokenJson: 0,
+  completionTokens: 0,
+  omitUsage: false,
   down: false,
 };
 
@@ -38,6 +44,8 @@ const controlSchema = {
       rate500: rate,
       rateTimeout: rate,
       rateBrokenJson: rate,
+      completionTokens: { type: 'integer', minimum: 0 },
+      omitUsage: { type: 'boolean' },
       down: { type: 'boolean' },
     },
   },
@@ -46,6 +54,7 @@ const controlSchema = {
 interface ChatBody {
   model?: string;
   messages?: { content?: unknown }[];
+  max_tokens?: number;
   response_format?: { type?: string };
 }
 
@@ -74,8 +83,11 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false } }, forceCloseConnections: true });
   let behaviour: Behaviour = { ...HEALTHY };
   let calls = 0;
+  let active = 0;
+  let peakActive = 0;
+  const state = () => ({ name, calls, active, peakActive, behaviour });
 
-  app.get('/control', async () => ({ name, calls, behaviour }));
+  app.get('/control', async () => state());
 
   app.post<{ Body: Partial<Behaviour> }>('/control', { schema: controlSchema }, async (req, reply) => {
     const next = { ...behaviour, ...req.body };
@@ -83,13 +95,14 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
       return reply.code(400).send({ error: 'failure rates add up to more than 1' });
     }
     behaviour = next;
-    return { name, calls, behaviour };
+    return state();
   });
 
   app.post('/control/reset', async () => {
     behaviour = { ...HEALTHY };
     calls = 0;
-    return { name, calls, behaviour };
+    peakActive = active;
+    return state();
   });
 
   app.post<{ Body: ChatBody }>('/v1/chat/completions', async (req, reply) => {
@@ -101,12 +114,16 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     }
 
     const outcome = pickOutcome(behaviour);
-    const { delayMs, retryAfterSeconds } = behaviour;
+    const { delayMs, retryAfterSeconds, completionTokens: wantedTokens, omitUsage } = behaviour;
+    active++;
+    peakActive = Math.max(peakActive, active);
     if (outcome === 'timeout') {
       reply.hijack();
+      req.raw.socket.once('close', () => active--);
       return;
     }
     if (delayMs > 0) await sleep(delayMs);
+    active--;
 
     if (outcome === '429') {
       return reply
@@ -122,6 +139,11 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     let content = `Fake answer from ${name}`;
     if (wantsJson) content = JSON.stringify({ answer: content });
     if (outcome === 'brokenJson') content = '{"answer": "cut off';
+    if (wantedTokens > 0) content = 'word'.repeat(wantedTokens);
+
+    const maxTokens = req.body.max_tokens ?? Infinity;
+    const cutOff = countTokens(content) > maxTokens;
+    if (cutOff) content = content.slice(0, maxTokens * 4);
 
     const promptTokens = countTokens(JSON.stringify(req.body.messages ?? []));
     const completionTokens = countTokens(content);
@@ -130,8 +152,8 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
       object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
       model: req.body.model ?? name,
-      choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
-      usage: {
+      choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: cutOff ? 'length' : 'stop' }],
+      usage: omitUsage ? undefined : {
         prompt_tokens: promptTokens,
         completion_tokens: completionTokens,
         total_tokens: promptTokens + completionTokens,

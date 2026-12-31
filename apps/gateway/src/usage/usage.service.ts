@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { AttemptEntity, RequestEntity, type ModelEntity } from '../db/entities.js';
+import { AttemptEntity, RequestEntity } from '../db/entities.js';
 
 export type RequestLog = Omit<RequestEntity, 'createdAt'>;
 export type AttemptLog = Omit<AttemptEntity, 'id' | 'requestId' | 'createdAt'>;
@@ -35,20 +35,11 @@ export class UsageService implements OnModuleDestroy {
   private async save(request: RequestLog, attempts: AttemptLog[]): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.insert(RequestEntity, request);
+      if (attempts.length === 0) return;
       await tx.insert(
         AttemptEntity,
         attempts.map((attempt) => ({ ...attempt, requestId: request.id })),
       );
     });
   }
-}
-
-/** Cost in USD at the model's reference price. */
-export function estimateCost(
-  model: Pick<ModelEntity, 'inputPrice' | 'outputPrice'>,
-  inputTokens: number,
-  outputTokens: number,
-): string {
-  const cost = (inputTokens * Number(model.inputPrice) + outputTokens * Number(model.outputPrice)) / 1_000_000;
-  return cost.toFixed(10);
 }

@@ -17,9 +17,12 @@ services:
       timeout: 3s
       retries: 15
 
-  # Not used until week 2 (limits, budgets, slots).
+  # Holds limits, budgets and slots. Saved to disk so a restart does not forget this month's spending.
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -30,3 +33,4 @@ services:
 
 volumes:
   postgres-data:
+  redis-data:

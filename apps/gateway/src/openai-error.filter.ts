@@ -1,5 +1,6 @@
 import { Catch, HttpException, Logger, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { GatewayError } from './gateway-error.js';
 import { ProviderError, type ProviderErrorType } from './providers/provider.js';
 
 const PROVIDER_STATUS: Record<ProviderErrorType, number> = {
@@ -32,6 +33,10 @@ export class OpenAiErrorFilter implements ExceptionFilter {
     } else if (error instanceof HttpException) {
       status = error.getStatus();
       message = error.message;
+      if (error instanceof GatewayError) {
+        code = error.code;
+        if (error.retryAfterSeconds !== undefined) reply.header('retry-after', error.retryAfterSeconds);
+      }
     } else if (isClientError(error)) {
       // Raised by Fastify itself, for example when the body is not valid JSON.
       status = error.statusCode;

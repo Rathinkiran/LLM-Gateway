@@ -1,6 +1,8 @@
 /** OpenAI chat request. Fields the gateway does not use are passed through untouched. */
 export interface ChatRequest {
   model: string;
+  /** Always set by the gateway, from the request or a default. */
+  max_tokens: number;
   messages: { role: string; content?: unknown; [key: string]: unknown }[];
   [key: string]: unknown;
 }
@@ -12,7 +14,8 @@ export interface ChatResponse {
   created: number;
   model: string;
   choices: unknown[];
-  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  /** Missing when the model did not report it. */
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
   [key: string]: unknown;
 }
 
