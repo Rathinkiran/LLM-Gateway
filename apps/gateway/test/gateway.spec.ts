@@ -279,6 +279,15 @@ describe('gateway', () => {
       expect(await spentNano(id)).toBeGreaterThan(500 * 200);
     });
 
+    it('charges the full reservation when the model times out', async () => {
+      const { id, key } = await newApp({});
+      await control({ rateTimeout: 1 });
+      expect((await chat({ model: 'fake-a', messages }, key)).statusCode).toBe(504);
+      const spent = await spentNano(id);
+      expect(spent).toBeGreaterThan(500 * 200);
+      expect(Math.round(Number((await rows())[0].estimated_cost) * 1e9)).toBe(spent);
+    });
+
     it('caps replies that set no max_tokens', async () => {
       await control({ completionTokens: 5000 });
       expect((await chat({ model: 'fake-a', messages })).json().usage.completion_tokens).toBe(500);

@@ -8,11 +8,14 @@ import { GatewayError } from '../gateway-error.js';
 import { costOf, maxCostOf, nanoToUsd, type Cost } from '../limits/cost.js';
 import { LimitsService } from '../limits/limits.service.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
-import { ProviderError, type ChatResponse } from '../providers/provider.js';
+import { ProviderError, type ChatResponse, type ProviderErrorType } from '../providers/provider.js';
 import { UsageService, type AttemptLog } from '../usage/usage.service.js';
 import { parseChatRequest } from './parse-chat-request.js';
 
 const NOTHING: Cost = { tokens: 0, nanoUsd: 0 };
+
+/** Failures where the model may already have done the work, so the whole reservation is charged. */
+const COST_UNKNOWN = new Set<string>(['timeout', 'invalid_response'] satisfies ProviderErrorType[]);
 
 @Injectable()
 export class ChatService {
@@ -69,6 +72,7 @@ export class ChatService {
       return response;
     } catch (error) {
       errorType = errorTypeOf(error);
+      if (COST_UNKNOWN.has(errorType)) used = reservation.reserved;
       throw error;
     } finally {
       await this.limits.settle(reservation, used);

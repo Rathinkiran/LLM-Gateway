@@ -65,7 +65,7 @@ Before each call, the gateway reserves the most the request could use: its size 
 | `queue_full`, `queue_timeout` | 503 | The model is busy |
 | `limits_unavailable` | 503 | Redis cannot be reached |
 
-If the model reports no token usage, the full reservation is charged. Failed calls are not charged.
+If a call times out or the model reports no token usage, its real cost is unknown, so the full reservation is charged. Other failed calls are not charged.
 
 ## Admin endpoints
 
