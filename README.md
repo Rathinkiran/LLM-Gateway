@@ -2,7 +2,7 @@
 
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL.
 
-**Status: week 2 of 6.** Apps have their own API keys, rate limits and monthly budget. Each model handles a fixed number of requests at once, with a short queue. These limits hold when several gateways run together. Retries, fallback, streaming, the cache and the router are not built yet.
+**Status: week 3 of 6.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. If a model fails, the request is retried or moves to another model. Replies can be streamed. The gateway keeps answering when either Redis or PostgreSQL is down. The cache, the difficulty router, JSON checks and metrics are not built yet.
 
 ## Run it
 
@@ -13,13 +13,13 @@ cp .env.example .env    # then set ADMIN_API_KEY, for example with: openssl rand
 pnpm install
 pnpm build
 pnpm infra:up       # PostgreSQL and Redis
-pnpm db:migrate     # creates the tables and adds three models
+pnpm db:migrate     # creates the tables and adds four models
 ```
 
 Then start each of these in its own terminal:
 
 ```bash
-pnpm start:fake     # http://127.0.0.1:4001
+pnpm start:fake     # two fake models, on ports 4001 and 4002
 pnpm start:gateway  # http://127.0.0.1:3000
 ```
 
@@ -45,6 +45,8 @@ curl -i http://127.0.0.1:3000/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"Classify: my order is late"}]}'
 ```
 
+Add `"stream":true` to receive the answer piece by piece (use `curl -N`).
+
 See what was saved:
 
 ```bash
@@ -63,9 +65,40 @@ Before each call, the gateway reserves the most the request could use: its size 
 | `requests_per_min_exceeded`, `tokens_per_min_exceeded` | 429 | Retry after `Retry-After` seconds |
 | `budget_exceeded` | 429 | Could go over this month's budget (UTC months) |
 | `queue_full`, `queue_timeout` | 503 | The model is busy |
-| `limits_unavailable` | 503 | Redis cannot be reached |
+| `model_unavailable` | 503 | The model keeps failing and is paused |
+| `all_models_failed` | 503 | No model for `auto` could answer |
+| `deadline_exceeded` | 504 | The whole request took too long |
+| `limits_unavailable`, `settings_unavailable` | 503 | Limits or keys cannot be checked, because of an outage |
 
-If a call times out or the model reports no token usage, its real cost is unknown, so the full reservation is charged. Other failed calls are not charged.
+Every model call has its own reservation, so a fallback cannot push an app over its budget. If a call times out, is cancelled, breaks off halfway or reports no token usage, its real cost is unknown, so its full reservation is charged. Other failed calls are not charged.
+
+## When a model fails
+
+`auto` tries `DEFAULT_MODEL`, then each of `FALLBACK_MODELS`. A model that lacks tool support or context length for the request is skipped. If an app names a model, it gets that model or an error, never a different one.
+
+| Failure | What happens |
+| --- | --- |
+| 500, 502, 503 or lost connection | One retry after a random short delay, then the next model |
+| 429 | One retry if `Retry-After` is 2 seconds or less, otherwise the next model |
+| Timeout, or a full queue | The next model |
+| 400 | The error goes back to the app |
+| 401, 403 or 404 from the model | The model is paused, and the next model is used |
+
+- **Deadline:** queueing, retries and fallback all share one deadline, `REQUEST_DEADLINE_MS`.
+- **Circuit breaker:** if at least 10 calls were made in 30 seconds and half failed, the model is paused for 20 seconds. Then one test call decides if it is used again. The state is in Redis, so all gateways share it. `GET /admin/models` shows it.
+- **Headers:** `x-gateway-model` names the model that answered. `x-gateway-fallback` is `true` if it was not the first choice.
+- **Streaming:** another model can take over only before the first token. After that, a failure ends the stream with an error and no `[DONE]`.
+- **Disconnects:** if the app leaves, the model call is cancelled and its slot is freed.
+
+## When Redis or PostgreSQL is down
+
+| Down | What the gateway does |
+| --- | --- |
+| Redis | Each gateway allows 10% of an app's limits and remaining budget (`OUTAGE_SHARE`). The spending is added back to Redis afterwards |
+| PostgreSQL | Keys used in the last 60 seconds keep working. Logs wait in a Redis queue and are saved later |
+| Both | Refuses requests with 503, because budgets cannot be checked |
+
+`/health/ready` fails only when both are down. A gateway needs both to start.
 
 ## Admin endpoints
 
@@ -84,11 +117,11 @@ All need `authorization: Bearer $ADMIN_API_KEY`.
 
 | Name | Runs on | Setup |
 | --- | --- | --- |
-| `fake-a` | Fake provider | None |
+| `fake-a`, `fake-b` | Fake provider | None |
 | `local-4b` | Ollama, `qwen3.5:4b` | `ollama pull qwen3.5:4b` (3.3 GB) |
 | `local-9b` | Ollama, `qwen3.5:9b` | `ollama pull qwen3.5:9b` (6.6 GB) |
 
-`auto` uses `DEFAULT_MODEL` from `.env` until the router exists. Run Ollama directly on macOS, not in Docker, so it can use the GPU:
+Run Ollama directly on macOS, not in Docker, so it can use the GPU:
 
 ```bash
 OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 ollama serve
@@ -105,7 +138,9 @@ curl http://127.0.0.1:4001/control -H 'content-type: application/json' \
 curl -X POST http://127.0.0.1:4001/control/reset
 ```
 
-| Setting | Effect | Gateway returns |
+These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"down":true}` to `fake-a`, then send an `auto` request.
+
+| Setting | Effect | Gateway returns if no other model can answer |
 | --- | --- | --- |
 | `rate429`, `retryAfterSeconds` | Rate limited | 429 with `Retry-After` |
 | `rate500` | Server error | 502 |
@@ -115,18 +150,25 @@ curl -X POST http://127.0.0.1:4001/control/reset
 | `delayMs` | Slow reply | 200 |
 | `completionTokens` | Longer reply, still capped by `max_tokens` | 200 |
 | `omitUsage` | Reply without token counts | 200 |
+| `failNext` | The next N calls return 500 | 200 after a retry, if N is 1 |
+| `chunkDelayMs` | Pause between streamed words | 200 |
+| `dropAfterChunks` | Drops the stream after N words | 200, then an error in the stream |
 
 `GET /control` shows the current settings and how many calls arrived, and the most handled at once.
 
 ## Test
 
-`pnpm test` needs PostgreSQL and Redis running. It uses a temporary PostgreSQL database and Redis databases 14 and 15, and removes its data afterwards.
+`pnpm test` needs PostgreSQL and Redis running. It uses a temporary PostgreSQL database and Redis databases 13, 14 and 15, and removes its data afterwards.
 
-`multi-gateway.spec.ts` starts three gateway processes and sends parallel requests to all of them. It checks that they cannot exceed a rate limit, a budget or a model's slots, and that a crashed gateway's slot is freed.
+`multi-gateway.spec.ts` starts three gateway processes and sends parallel requests to all of them. It checks that they cannot exceed a rate limit, a budget or a model's slots, and that a crashed gateway's slot is freed. It also checks that they share one circuit breaker and send a single test call.
+
+`reliability.spec.ts` covers retries, fallback, streaming, cancellation and outages.
 
 ## Notes
 
 - Prompt text is never stored, only its SHA-256 hash and token count.
 - Model prices are placeholders. Set real reference prices in the `models` table before quoting any savings.
-- Requests refused by a check before the queue (invalid input, bad key, rate limit or budget) are not saved.
+- Requests refused by a limit or budget are saved. Requests with invalid input or a bad key are not.
+- Spending during a Redis outage is lost from the budget if that gateway crashes before Redis is back. It stays in PostgreSQL.
+- Logs that wait in memory because both databases are down are lost if the gateway stops.
 - If a gateway crashes during a call, that request's reservation stays charged. This can waste a little budget but never overspends it.

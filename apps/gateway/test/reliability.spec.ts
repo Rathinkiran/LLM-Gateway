@@ -458,7 +458,9 @@ describe('reliability', () => {
       expect(await errorCode(res)).toBe('limits_unavailable');
       expect((await stats('a')).calls).toBe(1);
       for (const repair of repairs) repair();
+      // The refusal waited in memory, and is saved once a store is back.
       await wait(1000);
+      expect((await saved()).requests.at(-1)).toMatchObject({ status: 'error', error_type: 'limits_unavailable' });
     });
 
     it('never lets ten gateways overspend a budget without Redis', async () => {

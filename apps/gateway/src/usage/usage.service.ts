@@ -1,11 +1,12 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Queue, UnrecoverableError, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { DataSource } from 'typeorm';
 import { CONFIG, type Config } from '../config.js';
 import { AttemptEntity, RequestEntity } from '../db/entities.js';
 import { RedisService } from '../redis.js';
-import { within } from '../timing.js';
+import { describeError, within } from '../timing.js';
 
 export type RequestLog = RequestEntity;
 export type AttemptLog = Omit<AttemptEntity, 'id' | 'requestId'>;
@@ -16,9 +17,12 @@ interface Entry {
 
 export const USAGE_QUEUE = 'usage-log';
 
+/** Logs kept in memory while both stores are down. More than this are dropped, so memory cannot run out. */
+const MAX_HELD = 10_000;
+
 /**
  * Saves logs in the background through a Redis queue, so they survive a PostgreSQL outage.
- * If Redis is down, they go straight to PostgreSQL.
+ * If Redis is down, they go straight to PostgreSQL. If both are down, they wait in memory.
  */
 @Injectable()
 export class UsageService implements OnModuleInit, OnModuleDestroy {
@@ -27,6 +31,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   private readonly connections: Redis[] = [];
   private queue: Queue<Entry>;
   private worker: Worker<Entry>;
+  private closing = false;
 
   constructor(
     private readonly db: DataSource,
@@ -44,11 +49,13 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     this.queue.on('error', () => {}); // RedisService already reports connection errors.
     this.worker.on('error', () => {});
     this.worker.on('failed', (job, error) => {
-      this.logger.warn(`Request ${job?.id} is not saved yet: ${error.message}`);
+      // Once per request, not once per try.
+      if (job?.attemptsMade === 1) this.logger.warn(`Request ${job.id} is not saved yet: ${describeError(error)}`);
     });
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.closing = true;
     await this.flush();
     // Unfinished jobs stay in Redis for the next gateway.
     await within(5000, Promise.all([this.worker.close(), this.queue.close()])).catch(() => {});
@@ -68,28 +75,29 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async store(entry: Entry): Promise<boolean> {
-    if (this.redis.available) {
+    for (;;) {
       try {
-        const job = this.queue.add('save', entry, {
-          jobId: entry.request.id,
-          attempts: Number.MAX_SAFE_INTEGER,
-          backoff: { type: 'custom' },
-          removeOnComplete: true,
-          removeOnFail: 1000,
-        });
-        await within(1000, job);
+        await (this.redis.available ? this.enqueue(entry).catch(() => this.save(entry)) : this.save(entry));
         return true;
       } catch (error) {
-        this.logger.warn(`Could not queue request ${entry.request.id}: ${(error as Error).message}`);
+        if (this.closing || this.pending.size > MAX_HELD) {
+          this.logger.error(`Lost the log of request ${entry.request.id}: ${describeError(error)}`);
+          return false;
+        }
       }
+      await sleep(1000);
     }
-    try {
-      await this.save(entry);
-      return true;
-    } catch (error) {
-      this.logger.error(`Lost the log of request ${entry.request.id}: ${(error as Error).message}`);
-      return false;
-    }
+  }
+
+  private async enqueue(entry: Entry): Promise<void> {
+    const job = this.queue.add('save', entry, {
+      jobId: entry.request.id,
+      attempts: Number.MAX_SAFE_INTEGER,
+      backoff: { type: 'custom' },
+      removeOnComplete: true,
+      removeOnFail: 1000,
+    });
+    await within(1000, job);
   }
 
   private async saveJob(job: Job<Entry>): Promise<void> {

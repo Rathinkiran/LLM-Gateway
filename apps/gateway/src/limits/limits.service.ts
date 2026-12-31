@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import type { AppEntity } from '../db/entities.js';
 import { GatewayError } from '../gateway-error.js';
 import { RedisService } from '../redis.js';
+import { describeError } from '../timing.js';
 import { usdToNano, type Cost } from './cost.js';
 import { LocalLimits } from './local-limits.js';
 import { ADD_SPENT, RESERVE, SETTLE } from './scripts.js';
@@ -21,6 +22,7 @@ export class LimitsService implements OnModuleDestroy {
   /** Spending that Redis has not heard of yet, by budget key. */
   private readonly owed = new Map<string, number>();
   private paying?: Promise<void>;
+  private degraded = false;
   private readonly timer = setInterval(() => void this.payOwed().catch(() => {}), 1000).unref();
 
   constructor(
@@ -64,11 +66,14 @@ export class LimitsService implements OnModuleDestroy {
         [app.requestsPerMin, app.tokensPerMin, usdToNano(app.monthlyBudget), max.tokens, max.nanoUsd, requests],
       )) as [string, number];
     } catch (error) {
-      this.logger.warn(`Using local limits: ${(error as Error).message}`);
+      if (!this.degraded) this.logger.warn(`Using strict local limits: ${describeError(error)}`);
+      this.degraded = true;
       await this.local.reserve(app, max, requests);
       return { ...reservation, local: true };
     }
 
+    if (this.degraded) this.logger.log('Using shared limits again');
+    this.degraded = false;
     const [outcome, waitMs] = result;
     const waitSeconds = Math.max(1, Math.ceil(waitMs / 1000));
     switch (outcome) {

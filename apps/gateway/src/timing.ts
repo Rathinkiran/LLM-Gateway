@@ -14,6 +14,12 @@ export async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
+/** Connection errors often have an empty message and only a code. */
+export function describeError(error: unknown): string {
+  const { message, code } = error as { message?: string; code?: string };
+  return message || code || String(error);
+}
+
 /** Remembers a failure for a moment, so an outage does not make every request wait for its own timeout. */
 export class CoolOff {
   private until = 0;

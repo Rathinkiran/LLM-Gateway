@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { CONFIG, type Config } from './config.js';
-import { CoolOff } from './timing.js';
+import { CoolOff, describeError } from './timing.js';
 
 type Arg = string | number;
 
@@ -19,7 +19,7 @@ export class RedisService implements OnModuleInit, OnApplicationShutdown {
       maxRetriesPerRequest: 0,
       commandTimeout: 1000,
     });
-    this.client.on('error', (error: Error) => this.logger.error(`Redis: ${error.message}`));
+    this.client.on('error', (error: Error) => this.logger.error(`Redis: ${describeError(error)}`));
   }
 
   async onModuleInit(): Promise<void> {
