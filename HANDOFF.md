@@ -1,0 +1,738 @@
+# Handoff: LLM gateway
+
+Written 1 January 2027. This file is meant to be enough on its own: what the project is, how it works inside, what was done and how, what is left, and how to continue.
+
+**Where it stands**
+
+- Weeks 1 to 4 are built, tested and pushed to GitHub.
+- Week 5 has started. The load tests are written, but the gateway tests among them have never been run.
+- **Next step:** run the load tests. See [What is left](#14-what-is-left).
+
+**Contents**
+
+1. [Goal](#1-goal)
+2. [The idea in simple words](#2-the-idea-in-simple-words)
+3. [Architecture](#3-architecture)
+4. [One request, step by step](#4-one-request-step-by-step)
+5. [How each part works](#5-how-each-part-works)
+6. [Data: PostgreSQL and Redis](#6-data-postgresql-and-redis)
+7. [API](#7-api)
+8. [Settings](#8-settings)
+9. [Code map](#9-code-map)
+10. [What was done, week by week](#10-what-was-done-week-by-week)
+11. [Problems found and fixed](#11-problems-found-and-fixed)
+12. [Run it and test it](#12-run-it-and-test-it)
+13. [Results so far](#13-results-so-far)
+14. [What is left](#14-what-is-left)
+15. [Known limits](#15-known-limits)
+16. [Interview answers](#16-interview-answers)
+17. [Rules for the next chat](#17-rules-for-the-next-chat)
+
+---
+
+## 1. Goal
+
+A standalone resume project: one API between apps and several AI models. It should end with real numbers in this line:
+
+> Built an LLM gateway in NestJS, Redis and PostgreSQL with smart routing, fallback and per-app budgets. Kept X% of requests successful during a full model outage at Y requests per second, with Z ms added P95 latency.
+
+X, Y and Z must come from saved tests. **None of them has been measured yet.**
+
+It runs on one 16 GB Mac with local and fake models, so it needs no paid API. The original 6-week plan is `LLM gateway architecture and build plan.pdf` in the Downloads folder. Everything important from it is repeated here.
+
+## 2. The idea in simple words
+
+Without a gateway, every app talks to AI models directly. Each app then has to handle failures, limits, cost and repeated questions by itself.
+
+With the gateway, apps send every prompt to one place. The gateway:
+
+1. checks who is asking,
+2. checks their limits and budget,
+3. returns a saved answer if the same question was just asked,
+4. picks a suitable model,
+5. retries or switches model if something fails,
+6. checks the answer if JSON was asked for,
+7. records tokens, cost and time.
+
+It uses the OpenAI request format, so an existing app can switch by changing its base URL and key.
+
+## 3. Architecture
+
+```
+  Apps (OpenAI format + API key)
+              |
+              v
+  +------------------------ Gateway (NestJS + Fastify) ------------------------+
+  |                                                                            |
+  |  API key -> read request -> router -> cache -> for each model in order:    |
+  |                                                                            |
+  |     pick server -> reserve limits -> take slot -> check breaker -> call    |
+  |                                                                            |
+  |  -> check JSON -> reply -> save log in the background                      |
+  +-------+--------------------+--------------------+---------------------+----+
+          |                    |                    |                     |
+          v                    v                    v                     v
+       Redis              PostgreSQL            AI models        Metrics port 9464
+   limits, budgets,      apps, keys,         Ollama: local-4b,            |
+   slots, breaker,       models, request     local-9b                     v
+   cache, log queue      and attempt logs    Fake: fake-a, fake-b    Prometheus -> Grafana
+```
+
+**Gateways keep no important state of their own.** Limits, budgets, slots, breakers and the cache are in Redis, so several gateways can run side by side and still agree.
+
+### Tools and why
+
+| Tool | Used for | Why |
+| --- | --- | --- |
+| NestJS 12 with Fastify, TypeScript 6, Node 24 | The gateway | Clear modules |
+| PostgreSQL 17, TypeORM 1.1 | Apps, keys, models, logs | Permanent records |
+| Redis 7, ioredis, Lua scripts | Shared limits, slots, breaker, cache | A Lua script runs as one step, so parallel requests cannot interfere |
+| BullMQ | Saving logs in the background | Answers do not wait for the database |
+| undici | Calling models | Timeouts, cancelling and streaming |
+| Ajv | Checking JSON answers | Standard JSON Schema support |
+| prom-client, Prometheus, Grafana | Metrics and charts | No custom UI needed |
+| Ollama | Local models | Free, and has an OpenAI-style API |
+| Fake provider (small Fastify app) | Testing | Fails on demand, and is fast enough for load tests |
+| Vitest, pnpm workspace, Docker Compose | Tests, packages, databases | |
+
+**Different from the original plan**
+
+| Plan | Actual | Reason |
+| --- | --- | --- |
+| Jest and Testcontainers | Vitest, with temporary databases in the running PostgreSQL | Simpler and faster to start |
+| k6 for load tests | A small TypeScript tool in `apps/gateway/load/` | No extra install. It can also switch models off during a run |
+| `/metrics` on the API | A separate local port | Exposing the API can never expose the metrics |
+| `models.base_url` | `models.base_urls` (a list) | Needed for load balancing |
+| Single-flight lock of 60 seconds | 3 seconds, renewed while the model works | If a gateway crashes, others take over quickly |
+| Breaker and slots per model | Per server | One bad server does not pause the healthy ones |
+| Separate queues for large and small prompts | Not built | On the plan's own list of things to drop first |
+| Shadow mode for routing rules | Not built | Same list |
+
+## 4. One request, step by step
+
+The main code is `chat/chat.service.ts`. Follow it in this order: `answer` -> `cachedOrNew` -> `tryModels` -> `callModel` -> `send`.
+
+1. **Check the API key** (`auth/api-key.guard.ts`). The key is hashed and looked up. A wrong key gets 401 and is only counted, not saved, so strangers cannot fill the database.
+2. **Read the request** (`chat/parse-chat-request.ts`). Checks `model`, `messages`, `stream` and `n`. Always sets `max_tokens`, because the budget check needs to know the most a reply can cost. Compiles the JSON Schema, if there is one.
+3. **Start the deadline.** One 60-second limit covers everything: queueing, retries and fallback.
+4. **Route** (`router/`). A named model gives a list of one. `auto` gives an ordered list.
+5. **Look in the cache** (`cache/`), if this request may use it. A hit skips every step about models.
+6. **For each model in the list:**
+   1. **Pick a server** (`balancing/`), leaving out paused ones.
+   2. **Reserve** the most this call could use from the request limit, token limit and budget (`limits/`).
+   3. **Take a slot**, or wait in the queue (`admission/`).
+   4. **Check the breaker again**, because the server may have failed while this request waited.
+   5. **Call the model** with its own 40-second timeout (`providers/`).
+   6. **Report** the result to the breaker, free the slot, and refund what was not used.
+   7. **Check the JSON**, if JSON was asked for. A bad answer gets one repair request.
+   8. On failure: retry once, move to the next model, or stop. See [Retries and fallback](#retries-and-fallback).
+7. **Save the answer in the cache**, if allowed.
+8. **Reply**, with headers that say which model answered.
+9. **Save the log** in the background (`usage/`) and update the metrics.
+
+## 5. How each part works
+
+### API keys
+
+- A key looks like `gw_live_...` and holds 32 random bytes. Only its SHA-256 hash is stored, and the key is shown once.
+- A fast hash is enough because the key is long and random. Slow password hashing protects weak passwords, which these are not.
+- Keys can expire or be revoked. A revoked key stops working at once.
+- Admin endpoints use a separate key, `ADMIN_API_KEY`.
+
+### Rate limits and budgets
+
+- **Token bucket:** each app has one bucket for requests per minute and one for tokens per minute. Buckets refill evenly.
+- **Reserve, then refund:** before each call the gateway takes the most it could cost: the request's size in bytes plus 256 as input tokens, and `max_tokens` as output. Afterwards it gives back what was not used. Text never has more tokens than bytes, so this is always a safe upper limit.
+- **One Lua script** (`limits/scripts.ts`) checks all three limits and takes from all of them, or from none. Two parallel requests can never both take the last allowance.
+- **Whole numbers:** money is counted in billionths of a dollar, so it never drifts from rounding.
+- **Every model call has its own reservation**, so a fallback cannot push an app over its budget. Only the first call counts towards the request limit.
+- **What failed calls cost:** nothing if the model clearly did no work (429, 5xx, lost connection, 400, auth, model not found). If the call timed out, was cancelled, broke off halfway, or reported no usage, the real cost is unknown, so the full reservation is charged.
+- Budget months are in UTC.
+
+### Cache
+
+- **Key:** SHA-256 of the app ID and the whole request, with fields sorted. Another app's answer can never be returned, and field order does not matter.
+- **Used when** `temperature` is 0, or the request has the header `x-gateway-cache: true`.
+- **Not used when** the request has `Cache-Control: no-store`, the app has `cache_enabled: false`, or Redis is down.
+- **Kept** for 1 hour, and only if the answer is at most 1 MB. Errors, invalid JSON and broken streams are never saved.
+- A hit costs nothing, but still counts towards the request limit.
+- **Single-flight:** when identical requests arrive together, the first one asks the model and the others wait. Its lock lasts 3 seconds and is renewed every second. If that request leaves or its gateway crashes, a waiting one takes over.
+- Waiting requests on one gateway share a single check, so 500 of them do not send 500 commands each time.
+
+### Smart routing
+
+Only for `"model": "auto"`. A named model is used exactly as asked, or the app gets an error.
+
+1. The candidates are `DEFAULT_MODEL` and `FALLBACK_MODELS`.
+2. Models that cannot do the job are removed: no tool support when tools are needed, or not enough context length.
+3. The prompt is scored by `router/score.ts`:
+
+| Signal | Points |
+| --- | --- |
+| Over about 1,500 tokens (4 bytes counts as one token) | +2 |
+| Code or a stack trace | +2 |
+| The words compare, comparison, plan, prove, proof or debug | +2 |
+| JSON with objects inside objects | +1 |
+| Under about 300 tokens, with classify, categorize, extract, label or tag | -2 |
+
+4. **A score of 2 or more puts `large` models first. Anything lower puts `small` models first.** The others stay in the list as backup.
+5. The reason is saved, such as `score=4: code, reasoning`.
+
+Details that matter:
+
+- Code and words are looked for only in the user's messages. A system prompt repeats in every request and would skew every score.
+- Only the first and last 2,000 characters of long text are scanned, because some patterns get very slow on long repetitive text.
+- **No AI is involved.** It is fast and free, but it does not understand meaning. "Why did the Roman Empire fall?" scores 0, and "What is my phone plan?" scores 2.
+- **The points are guesses and have not been measured.** This is why a learning router is proposed in [section 14](#step-3-learning-router).
+- `auto` currently uses only the fake models.
+
+### Load balancing
+
+- A model can list several servers in `base_urls`. Each has its own slots, queue and breaker.
+- The gateway takes two healthy servers at random and uses the less busy one. Comparing only two stops every gateway from rushing to the same "best" server.
+- A retry avoids the server that just failed, if there is another.
+
+### Slots and the queue
+
+- Each server handles a fixed number of calls at once: 1 for a local model, 50 for a fake one.
+- If all slots are busy, up to 20 requests wait, in order, for up to 10 seconds. After that the gateway tries the next model or returns 503.
+- Slots and places in the queue expire by themselves, so a crashed gateway cannot hold them forever. A slot lasts for the time the request has left plus 30 seconds. A place in the queue lasts 2 seconds unless renewed.
+
+### Retries and fallback
+
+| Failure | What happens |
+| --- | --- |
+| 5xx or lost connection | One retry after 100 to 400 ms, then the next model |
+| 429 | One retry if `Retry-After` is 2 seconds or less, otherwise the next model |
+| Timeout, full queue, or paused model | The next model. With several servers, a paused one gets one retry on another server |
+| 400 from the model | The error goes back to the app, because a retry cannot fix it |
+| 401, 403 or 404 from the model | The server is paused at once, and the next model is used |
+| The app's own limits are used up | The error goes back to the app |
+| Invalid JSON | One repair on the same model, then the next model |
+
+- Retries wait a random time, so many requests do not all retry at the same moment.
+- If an app named one model and it fails, the app gets that model's own error. If every model for `auto` fails, it gets `all_models_failed`.
+
+### Circuit breaker
+
+Written by hand, because libraries keep the state inside one process and this one must be shared through Redis.
+
+- **Closed:** normal. Results of the last 30 seconds are counted.
+- **Open:** after at least 10 calls with half of them failed, the server is skipped for 20 seconds.
+- **Half-open:** then exactly one test call is allowed across all gateways. Success closes the breaker. Failure opens it again.
+- Cancelled calls say nothing about the model's health, so they are not counted.
+- Without Redis, each gateway pauses a server by itself after 5 failures in a row.
+
+### Streaming
+
+- Answers are sent as server-sent events (SSE) as the model writes them.
+- **Another model can take over only before the first token.** After that, a failure ends the stream with an error and no `[DONE]`, so two models' answers are never mixed.
+- The model timeout covers only the wait for the first token. The 60-second deadline covers the whole stream.
+- If the app disconnects, the model call is cancelled and its slot is freed.
+- If the app reads slowly, the gateway waits, so answers do not pile up in memory. An app that stops reading still cannot hold a slot past the deadline.
+- JSON answers are checked as a whole first, and then sent as a stream.
+
+### JSON answers
+
+- Supports `json_object` and `json_schema`. A schema can use draft 2020-12 (the default) or draft-07, up to 64 KB.
+- If an answer is not valid, the model is shown its own answer and the problem, and gets one chance to fix it. Then the next model is tried. **An invalid answer is never returned.**
+- An answer cut off by `max_tokens` is not repaired, because it would be cut off again.
+- Schemas with `$async` are refused. See [section 11](#11-problems-found-and-fixed).
+
+### Logs
+
+- One row per request and one per model call, including failures.
+- **The prompt's text is never stored**, only its hash and token counts.
+- Logs go through a BullMQ queue in Redis and are then written to PostgreSQL. Saving the same log twice has no effect.
+
+### When something is down
+
+| Down | What the gateway does |
+| --- | --- |
+| One server or model | The breaker pauses it, and traffic moves on |
+| Redis | Skips the cache. Each gateway allows 10% of an app's limits and one fixed 10% share of its remaining budget (`OUTAGE_SHARE`). The spending is added to Redis afterwards. Logs go straight to PostgreSQL |
+| PostgreSQL | Apps and models read in the last 60 seconds still work. Logs wait in Redis |
+| Both | Refuses requests with 503, because budgets cannot be checked. Logs wait in memory, up to 10,000 |
+| One gateway | The others continue, because the state is in Redis |
+
+The 10% share means up to 10 gateways cannot spend the same money twice during a Redis outage. After a failure, a store is skipped for one second, so an outage does not make every request wait for its own timeout.
+
+### Metrics
+
+Served on `http://127.0.0.1:9464/metrics`. Labels never hold a request ID or text from a request, because each new value would create a new series.
+
+| Metric | Labels |
+| --- | --- |
+| `gateway_request_duration_seconds` | model, status |
+| `gateway_first_token_seconds` | model |
+| `gateway_tokens_total` | model, direction |
+| `gateway_estimated_cost_total` | app |
+| `gateway_cache_total` | result |
+| `gateway_fallback_total` | from, to, reason |
+| `gateway_model_calls_total` | model, result |
+| `gateway_refused_keys_total` | none |
+| `gateway_breaker_state` (0 closed, 0.5 testing, 1 open) | model, server |
+| `gateway_queue_depth`, `gateway_active_slots` | model, server |
+
+Cache hits use the label `cache` and not the model's name, or they would make the model look faster than it is.
+
+The Grafana dashboard has 10 charts: requests per second, P95 latency, error rate, P95 time to first token, fallbacks, paused servers, waiting requests, cache hit rate, tokens and cost.
+
+### Fake provider
+
+Two fake models, `fake-a` (port 4001, small, no tools) and `fake-b` (port 4002, large, with tools). They are controlled with `POST /control`, reset with `POST /control/reset`, and report with `GET /control`.
+
+| Setting | Effect |
+| --- | --- |
+| `delayMs` | Slow reply |
+| `rate429`, `retryAfterSeconds`, `rate500`, `rateTimeout`, `rateBrokenJson` | Share of replies that fail this way, from 0 to 1 |
+| `down` | Drops every connection |
+| `failNext`, `brokenJsonNext` | The next N calls fail |
+| `completionTokens` | Reply length |
+| `omitUsage` | Leaves out the token counts |
+| `chunkDelayMs`, `dropAfterChunks` | Slow or broken streams |
+
+## 6. Data: PostgreSQL and Redis
+
+### PostgreSQL tables
+
+| Table | Columns |
+| --- | --- |
+| `apps` | id, name, requests_per_min, tokens_per_min, monthly_budget, cache_enabled |
+| `api_keys` | id, app_id, key_hash, prefix, expires_at, revoked_at |
+| `models` | id, name, upstream_name, provider, tier, base_urls, context_limit, supports_tools, max_slots, input_price, output_price, enabled |
+| `requests` | id, app_id, prompt_hash, tier, route_reason, final_model_id, cache_hit, status, error_type, input_tokens, output_tokens, estimated_cost, latency_ms, first_token_ms, created_at |
+| `attempts` | id, request_id, model_id, server, attempt_no, status, error_type, latency_ms, input_tokens, output_tokens, created_at |
+
+`requests.latency_ms` includes waiting for a slot. `attempts.latency_ms` does not.
+
+There are four migrations in `apps/gateway/src/db/migrations/`: first tables, apps and keys, second fake model, servers and audit.
+
+### Models in the database
+
+| Name | Runs | Tier | Slots per server | Price in / out per million tokens |
+| --- | --- | --- | --- | --- |
+| `local-4b` | Ollama `qwen3.5:4b` | small | 1 | $0.05 / $0.20 |
+| `local-9b` | Ollama `qwen3.5:9b` | large | 1 | $0.10 / $0.40 |
+| `fake-a` | Fake provider | small | 50 | $0.05 / $0.20 |
+| `fake-b` | Fake provider | large | 50 | $0.10 / $0.40 |
+
+All have a context limit of 8,192 tokens. **The prices are placeholders.** Use real reference prices before quoting any savings.
+
+### Redis keys
+
+| Key | Holds | Kept for |
+| --- | --- | --- |
+| `limit:{app}:requests`, `limit:{app}:tokens` | Token buckets | 2 minutes idle |
+| `budget:{app}:YYYY-MM` | Spent plus reserved, in billionths of a dollar | 40 days |
+| `reservation:{app}:<call>` | What one call reserved | Until settled, at most 1 day |
+| `cache:{hash}` | Saved answer | 1 hour |
+| `flight:{hash}` | Single-flight lock | 3 seconds, renewed |
+| `breaker:{server}` | State and recent results | 10 minutes idle |
+| `slots:{server}:active`, `queue`, `leases`, `counter` | Slots and queue | Entries expire by themselves |
+| `bull:usage-log:*` | Logs waiting to be saved | Until saved |
+
+A server's ID is the model's ID plus a short hash of its URL.
+
+**Redis database numbers:** 0 for development, 11 for load tests, 12 `answers.spec.ts`, 13 `reliability.spec.ts`, 14 `gateway.spec.ts`, 15 `multi-gateway.spec.ts`.
+
+## 7. API
+
+| Endpoint | Key | Purpose |
+| --- | --- | --- |
+| `POST /v1/chat/completions` | App | Ask a model |
+| `GET /v1/models` | App | Models an app can name |
+| `GET /health/live`, `GET /health/ready` | None | Health. `ready` fails only if both stores are down |
+| `POST /admin/apps` | Admin | Create an app. Defaults: 60 requests and 100,000 tokens a minute, $1 a month, cache on |
+| `POST /admin/apps/:id/keys` | Admin | Create a key, with an optional `expires_at` |
+| `DELETE /admin/apps/:id/keys/:keyId` | Admin | Revoke a key |
+| `GET /admin/models` | Admin | Models, with each server's breaker state |
+| `PATCH /admin/models/:id` | Admin | `{"enabled": false}` turns a model off |
+| `GET /admin/usage?days=30` | Admin | Requests, errors, cache hits, tokens and cost by day, app and model |
+
+**Reply headers:** `x-gateway-model`, `x-gateway-fallback` (`true` if it was not the first choice), `x-gateway-cache` (`hit`, `miss` or `skip`), `x-request-id`.
+
+**Errors** use the OpenAI shape. The main codes are:
+
+| Code | Status |
+| --- | --- |
+| `invalid_api_key`, `invalid_admin_key` | 401 |
+| `request_too_large` | 400 |
+| `requests_per_min_exceeded`, `tokens_per_min_exceeded`, `budget_exceeded` | 429 |
+| `queue_full`, `queue_timeout`, `model_unavailable`, `all_models_failed` | 503 |
+| `limits_unavailable`, `settings_unavailable` | 503 |
+| `deadline_exceeded`, `model_timeout` | 504 |
+| `model_invalid_format`, `model_server_error`, `model_connection` | 502 |
+
+## 8. Settings
+
+In `.env`, which Git ignores. `.env.example` explains all of them except `SLOT_EXPIRY_MARGIN_MS`, which is only in `config.ts`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL`, `REDIS_URL`, `ADMIN_API_KEY` | Required | |
+| `PORT`, `METRICS_PORT` | 3000, 9464 | Each gateway needs its own |
+| `DEFAULT_MODEL`, `FALLBACK_MODELS` | `fake-a`, `fake-b` | Models `auto` can use |
+| `REQUEST_DEADLINE_MS` | 60000 | Whole request |
+| `PROVIDER_TIMEOUT_MS` | 40000 | One model call. Must be lower than the deadline |
+| `DEFAULT_MAX_TOKENS` | 768 | Reply limit if the app sets none |
+| `QUEUE_LIMIT`, `QUEUE_WAIT_MS` | 20, 10000 | Waiting for a slot |
+| `SLOT_EXPIRY_MARGIN_MS` | 30000 | Extra time before a lost slot expires |
+| `BREAKER_OPEN_MS` | 20000 | How long a failing server is skipped |
+| `OUTAGE_SHARE` | 0.1 | Share of limits per gateway while Redis is down |
+| `FAKE_PROVIDER_PORT`, `FAKE_PROVIDER_B_PORT` | 4001, 4002 | Fake models |
+
+## 9. Code map
+
+```
+apps/
+  gateway/
+    src/
+      main.ts, create-app.ts, app.module.ts   start-up and wiring
+      config.ts                               settings
+      chat/         main request flow, request parsing, streaming, GET /v1/models
+      auth/         app keys and admin key
+      admin/        admin endpoints
+      settings/     reads apps and models, remembers them for 60 s in an outage
+      router/       score.ts (rules), router.service.ts (model order)
+      cache/        cache key, single-flight
+      limits/       reserve and refund, cost, local limits during an outage
+      admission/    slots and queue
+      balancing/    picks a server
+      reliability/  retry rules, circuit breaker
+      providers/    model interface, OpenAI-style client, stream joining
+      validation/   JSON checks and repair
+      usage/        background log
+      metrics/      Prometheus
+      db/           tables and migrations
+      redis.ts, timing.ts, gateway-error.ts, openai-error.filter.ts, health.controller.ts
+    test/           4 test files and helpers
+    load/           load tests
+  fake-provider/    fake models and their tests
+infra/              Docker Compose, Prometheus, Grafana dashboard
+results/            load test results (empty so far)
+README.md           user guide
+```
+
+Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` and `reliability/`.
+
+**To add a paid provider later:** if its API is OpenAI-style, add a line in `providers/provider.factory.ts` and a row in `models`. API keys for providers are not supported yet, so that has to be added too. A different API needs a new class that implements `ModelProvider`.
+
+## 10. What was done, week by week
+
+| Commit | What |
+| --- | --- |
+| `40455c0` | Week 1: gateway, fake provider, Ollama, PostgreSQL log, Docker Compose |
+| `a426706` | Week 2: API keys, admin, limits, budgets, slots, tests with 3 gateways |
+| `3e2dbcb` | Timed-out calls are charged; lower default reply limit |
+| `a91d74a` | Week 3: retries, fallback, breaker, streaming, outages |
+| `b0808fc` | Logs wait in memory when both stores are down |
+| `09cff8e` | Fixed slots that expired early |
+| `5151261` | Fixed slots held by stalled readers, and the outage budget |
+| `ad36b30` | Week 4: cache, router, JSON checks, load balancing, metrics, dashboard |
+| `ce37a89` | Refuse async schemas; count cache hits separately |
+
+**How each week was done:** build the part, write tests that try to break it, run it with real processes, fix what fails, commit locally, show the results, and push after approval.
+
+**After Week 4 (1 January 2027)**
+
+- Downloaded `qwen3.5:9b` and timed both local models.
+- Discussed how to make routing stronger, which led to the learning router idea.
+- Wrote the load tests.
+
+**Git state**
+
+- Everything is on `main` at GitHub (`Rathinkiran/LLM-Gateway`), including the load tests and this file.
+- `ce37a89` is the last commit of Week 4. The commits after it add the load tests and this file.
+
+## 11. Problems found and fixed
+
+Good material for interviews. All are fixed.
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| One request could crash the whole gateway | A JSON Schema with `"$async": true` makes Ajv return a promise. That counted as valid, then failed with nobody handling it | Such schemas get 400 |
+| A long-running call could lose its slot | Taking a shorter slot shortened the lifetime of the whole list | The list lives as long as its longest slot |
+| An app that stopped reading a stream held a slot past the deadline | The gateway waited for it without a limit | The wait ends at the deadline |
+| A budget could be overspent during a Redis outage | Each round of requests got a new share | One fixed share per outage |
+| A log was lost when both stores stopped | It had nowhere to go | It waits in memory |
+| Timed-out calls looked free | Their real cost was unknown | The full reservation is charged |
+| `local-4b` nearly timed out from a cold start (39.8 s of 40 s) | The default reply limit was too long | Lowered to 768 tokens, which took 29.9 s |
+| Cache hits made models look faster | They were counted under the model's name | They have their own label |
+| Scoring could be slow on long text | Some patterns are slow on repetitive text | Only the start and end are scanned |
+| A repair that was too large blamed the app with a 400 | A repair is longer than the original request | It moves to the next model |
+
+**Still true for `local-4b` and `local-9b`:** thinking can use up all of `max_tokens` before any answer is written. Send `"reasoning_effort": "none"`.
+
+## 12. Run it and test it
+
+Needs Node.js 24.11 or later, pnpm and Docker Desktop. On this Mac, `docker` is not on the PATH:
+
+```bash
+export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+```
+
+### Start
+
+```bash
+cp .env.example .env   # new machine only; then set ADMIN_API_KEY (openssl rand -hex 32)
+pnpm install
+pnpm build
+pnpm infra:up          # PostgreSQL and Redis
+pnpm db:migrate
+pnpm start:fake        # own terminal
+pnpm start:gateway     # own terminal, http://127.0.0.1:3000
+```
+
+### Try it
+
+```bash
+source .env
+
+# 1. Create an app, and copy its "id"
+curl http://127.0.0.1:3000/admin/apps -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{"name":"demo"}'
+
+# 2. Create a key, and copy "key" (shown only once)
+curl http://127.0.0.1:3000/admin/apps/APP_ID/keys -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{}'
+
+# 3. Ask
+curl -i http://127.0.0.1:3000/v1/chat/completions -H 'authorization: Bearer YOUR_KEY' \
+  -H 'content-type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Classify: my order is late"}]}'
+
+# 4. Switch fake-a off and ask again: fake-b answers, with x-gateway-fallback: true
+curl http://127.0.0.1:4001/control -H 'content-type: application/json' -d '{"down":true}'
+curl -X POST http://127.0.0.1:4001/control/reset   # back to normal
+```
+
+### Local models and dashboard
+
+```bash
+OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 ollama serve
+```
+
+Run Ollama on macOS itself, not in Docker, so it can use the GPU. Then use `"model": "local-4b"` or `"local-9b"`.
+
+```bash
+pnpm monitoring:up     # dashboard at http://127.0.0.1:3001
+pnpm monitoring:down
+```
+
+### Stop
+
+Press Ctrl+C in the gateway, fake provider and Ollama terminals. Then run `pnpm infra:down`. The data is kept.
+
+### Automatic tests
+
+```bash
+pnpm test                                    # builds, then runs all 140 tests; needs PostgreSQL and Redis
+cd apps/gateway && pnpm exec tsc --noEmit    # type check, including the load tests
+```
+
+| File | Covers |
+| --- | --- |
+| `gateway.spec.ts` | Basic requests, keys, admin, limits, costs |
+| `reliability.spec.ts` | Retries, fallback, breaker, streaming, outages |
+| `answers.spec.ts` | Cache, router, JSON checks, load balancing, metrics |
+| `multi-gateway.spec.ts` | 3 real gateway processes racing for the same limits, budget, slots, breaker and cache |
+| `fake-provider/test/server.spec.ts` | The fake models |
+
+Tests use temporary databases and clean up afterwards.
+
+### Load tests
+
+```bash
+pnpm build
+caffeinate -i pnpm load <name>    # one at a time; saves results/<name>.json
+```
+
+| Name | What it does |
+| --- | --- |
+| `generator` | Checks that the traffic sender itself keeps up, at 200 to 1,200 requests a second. No Docker needed |
+| `ramp` | 100 to 800 requests a second through one gateway, to find where it slows down |
+| `overhead` | Takes turns calling the model directly and through the gateway, 4 rounds each. Gives Z |
+| `outage-with-fallback` | 8 s normal, 22 s with `fake-a` off, 26 s recovered. Gives X |
+| `outage-without-fallback` | The same without a second model, for comparison |
+| `overload` | 250 requests a second against slots that can serve 50 |
+| `races` | 3 gateways: rate limit, budget and cache, 5 rounds each |
+| `broken-json` | 20% broken answers, directly and through the gateway |
+
+How they work:
+
+- **Files:** `generator.ts` sends traffic and calculates percentiles, `stack.ts` starts everything, `scenarios.ts` has the tests, `run.ts` runs one and saves it.
+- **Separate processes** for the sender, the fake models and each gateway, so they do not slow each other down.
+- **Own data:** a temporary PostgreSQL database and Redis database 11. If that Redis database holds anything else, the test stops without changing it.
+- **Steady rate:** requests are sent on schedule even if earlier ones are slow, and timed from when they were due. This stops a slow gateway from hiding its own delay.
+- **Nothing is dropped:** a request with no answer counts as a failure.
+- Each result also saves the commit, CPU, memory and whether the Mac was plugged in.
+
+**Why these outage times:** the breaker stays open for 20 seconds, so a shorter test would miss the recovery.
+
+## 13. Results so far
+
+These came from tests and one-off runs. **They are not saved as result files yet.**
+
+| Test | Result |
+| --- | --- |
+| Automatic tests, end of Week 4 | 140 of 140 passed. Rerun on 1 January 2027 with the load tests added, same result |
+| 500 identical requests, 3 gateways | 1 model call, 499 cache hits |
+| 1,000 requests with 20% broken JSON | 998 valid, 2 errors, 0 broken answers returned |
+| 300 requests, 3 servers, one slow | Slow one got 21, the others 136 and 143 |
+| Repeated `local-4b` JSON request | 1.6 s, then 33 ms from the cache |
+| Traffic sender, straight to a fake model | 1,200 a second, all successful. On battery, so not kept |
+
+**Local models on this Mac (Apple M4, 16 GB), thinking off unless noted**
+
+| Test | `local-9b` | `local-4b` |
+| --- | --- | --- |
+| Short answer, model loaded | 0.9 s | 0.8 s |
+| Short answer, model not loaded | 5 to 9 s | 3.2 to 3.5 s |
+| Small JSON answer | 3.1 s (10.9 s through the gateway) | 3.7 to 4.6 s |
+| 3,250-token prompt, one-sentence answer | 23 s | Not measured |
+| 300-token answer, Mac busy | 48.5 s | Not measured |
+| 768-token answer | 47.9 s | About 30 s, and 64 s with the Mac busy |
+| 768 tokens with thinking, Mac busy | 110 s | Not measured |
+
+- **`local-9b` only suits short answers here.** The limit is 40 s, and its 300-token and 768-token answers timed out through the gateway.
+- Its speed went from about 16 tokens a second to 6 or 7. macOS was scanning photos and memory was nearly full. That is the likely cause, but it was not proven.
+- The Mac fell asleep during one run and spoiled it, so use `caffeinate -i`.
+- `local-9b` once gave Paris a population of 2,161,000,000,000,000. The JSON was valid. **The gateway checks the format, not the facts.**
+
+## 14. What is left
+
+### Checklist
+
+- [x] Weeks 1 to 4
+- [x] Download both local models and time them
+- [x] Write the load tests
+- [ ] **Step 1: run the load tests** <- next
+- [ ] Step 2: save and report the results
+- [ ] Step 3: learning router (proposed, needs an approved plan)
+- [ ] Step 4: presentation
+
+### Step 1: run the load tests
+
+About 6 minutes, plus fixes.
+
+1. Plug in the Mac, and close Chrome and Teams. Run `pnpm monitoring:down` to free memory.
+2. Run `pnpm test`, which also builds.
+3. Run `generator`, then `ramp`.
+4. **Choose Y** well below the rate where `ramp` slows down or fails. The default is 200. Change it with `LOAD_RPS=150 pnpm load overhead`.
+5. Run `overhead` and both outage tests at the same Y. The resume line quotes X, Y and Z together, so they must share one rate.
+6. Run `overload`, `races` and `broken-json`.
+
+The gateway tests have never been run, so expect small problems. Check before trusting a number:
+
+- `generatorLateP95Ms` should be a few milliseconds at most. If it is high, the sender was the bottleneck.
+- In the outage test, `fake-a` should answer in the `healthy` phase, `fake-b` in the `down` phase, and `fake-a` again after recovery.
+- `logged.found` should equal `logged.expected`.
+- `overspentUsd` should be 0, and `modelCalls` should be 1.
+
+### Step 2: save and report the results
+
+- Add a results table to the README, taken from the saved files.
+- Say that the models are fake, everything ran on one Mac, and Y is the tested rate and not the maximum.
+- Update the README's status line, its test section and its list of commands.
+- Commit locally, show the results, and ask before pushing.
+
+### Step 3: learning router
+
+**Proposed, not approved in detail. Show a plan first.**
+
+**Why:** keyword rules are simple and many projects have them. A router that learns from results, with a fair comparison, would stand out.
+
+**The idea in simple words:** think of a junior teacher (small model, cheap) and a senior one (large model, costly). Keep a notebook of old questions and who got each one right. For a new question, find the 10 most similar old ones, see who did well on them, and send it there.
+
+**The parts**
+
+| Part | Job |
+| --- | --- |
+| Embedding model, such as `nomic-embed-text` (about 270 MB, runs in Ollama) | Turns a prompt into numbers that stand for its meaning. It is ready-made and does not write answers |
+| PostgreSQL with `pgvector` | Stores those numbers and the results, and finds the closest ones |
+| The gateway | Compares results and decides. Just math, no extra LLM |
+
+**How we know a prompt is hard:** an embedding shows what a prompt is about, not how hard it is. So hardness is measured by results:
+
+| Small model | Large model | Meaning | Best choice |
+| --- | --- | --- | --- |
+| Right | Right | Easy | Small |
+| Wrong | Right | Hard | Large |
+| Wrong | Wrong | Too hard for both | Small, as paying more does not help |
+| Right | Wrong | Large did worse | Small |
+
+**Steps**
+
+1. **Collect about 500 prompts with known answers**, mostly from public datasets. Mix maths, multiple choice, classification, extraction and code, with easy and hard ones of each. These can be marked automatically. Variety matters more than quantity.
+2. **Hide 100 of them** for the final test. Use the other 400 to learn from.
+3. **Run all of them through both local models** and mark the answers. Roughly 4 hours, so overnight. Use thinking off, answers under about 300 tokens, and a 90-second limit for this job only. Run every `local-4b` prompt first, then every `local-9b` one, to avoid reloading. Use `caffeinate -i`.
+4. **Build the router:** embed the prompt, find the 10 nearest, compare how each model did, and choose. Also use length, code and the current signals as clues.
+5. **If it is unsure**, try the small model, check its answer, and move to the large one if it looks weak.
+6. **Keep the keyword rules** as the backup if the embedding model is down, and as the baseline to beat.
+7. **Compare on the 100 hidden prompts:** always small, always large, keyword rules, learning router, and learning router with step 5. Report quality and estimated cost.
+8. **Check if more data helps** by measuring with 100, 200 and 400 saved prompts, using some of the 400 for checking. This also makes a good chart.
+
+**Be honest about it**
+
+- It may beat the rules by little or not at all. Report that too.
+- The idea is not new: RouteLLM and FrugalGPT are research on the same subject. The strength is building it into a working gateway and measuring it fairly.
+- Results belong to these two models. A new model needs its marks collected again, but the prompts and embeddings can be reused.
+- Learning from live traffic is harder, because there is no answer key. It would need user feedback or an LLM as a judge. Leave it out of the first version.
+- Prompts are not stored today. Only the test prompts would be saved, not users' prompts.
+
+**If time is short**, drop in this order: a per-app "cheapest, balanced or best" setting, then step 5.
+
+### Step 4: presentation
+
+- Start the whole project with one command, using the fake models.
+- Finish the README with a diagram, decisions, results and limits.
+- Record a 2-minute demo: send traffic, switch off a model, show it recover.
+- Fill in the resume line with saved numbers.
+
+### Optional
+
+- Send the same 20 requests to Ollama with `OLLAMA_NUM_PARALLEL` at 1, then 2. Compare total time, time to first token and memory.
+- Separate queues for large and small prompts.
+- Shadow mode: log what a new routing rule would choose, without using it.
+
+## 15. Known limits
+
+- Everything runs on one computer, with one Redis and one PostgreSQL. Several gateways can run, but those two are single copies.
+- The gateway has no HTTPS and listens only on this computer. Put a proxy with HTTPS in front before exposing it.
+- Prices are placeholders, so cost is an estimate.
+- Cached answers are stored in Redis, and on its disk, for an hour.
+- JSON Schemas come from apps, and a slow `pattern` could hold up the gateway. Give keys only to trusted apps.
+- If a gateway crashes during a call, that reservation stays charged. This wastes a little budget but never overspends it.
+- If a gateway crashes during a Redis outage, Redis never learns what it spent. PostgreSQL still has it.
+- Calls that were running when Redis failed can take an app slightly over its budget.
+- Logs waiting in memory are lost if the gateway stops while both stores are down.
+- Model names in the code and tests are for this setup. There is no CI and no deployment.
+
+## 16. Interview answers
+
+| Question | Short answer |
+| --- | --- |
+| Why not use LiteLLM? | In a company I would consider it first. I built this to understand the failure cases, and I can explain and test each decision |
+| Why Redis and Lua? | Several gateways share one limit, and Lua makes check-and-subtract one step |
+| How do you stop overspending? | Reserve the most a call can cost, then refund the rest |
+| What if a model returns 429? | Wait if `Retry-After` is short, otherwise use another model. The breaker stops repeated calls |
+| What if Redis goes down? | The cache is skipped, and each gateway uses a small fixed share of the limits |
+| Can one app see another's answer? | No. The app ID is part of the cache key |
+| What if a stream fails halfway? | It ends with an error. Fallback happens only before the first token |
+| Why rules for routing and not an LLM? | Rules are fast, free and easy to explain. An LLM would add cost and delay to every request |
+| How do you know routing works? | **Not measured yet.** Answer this after step 3 |
+| What about many more users? | Gateways hold no important state, so more can be added. The models are the real limit, so extra work is refused early |
+| What was the worst bug? | One JSON Schema could crash the gateway. See section 11 |
+
+## 17. Rules for the next chat
+
+- Commits carry **only the user's name**: no Claude co-author line, and no "Generated with Claude Code" line in pull requests. The Git name and email are already set for this repo.
+- Commit locally, show the results, and push only after the user says yes.
+- Show a plan before building the learning router.
+- Explain things in simple, short language.
+- Stop only programs started in that chat.
+- Never print or commit `.env`.
+- Never claim a number that no saved test supports.
+
+**To start, say:** "Read HANDOFF.md and continue from Step 1 in section 14."
