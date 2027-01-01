@@ -13,6 +13,7 @@
     "db:migrate": "pnpm --filter gateway db:migrate",
     "start:fake": "pnpm --filter fake-provider start",
     "start:gateway": "pnpm --filter gateway start",
+    "load": "pnpm --filter gateway load",
     "test": "pnpm build && pnpm -r test"
   }
 }

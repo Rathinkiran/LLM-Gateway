@@ -6,6 +6,7 @@
     "strict": true,
     "strictPropertyInitialization": false,
     "isolatedModules": true,
+    "rewriteRelativeImportExtensions": true,
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "sourceMap": true,
