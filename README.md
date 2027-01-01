@@ -1,6 +1,6 @@
 # LLM gateway
 
-One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL.
+One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL and API key.
 
 **Status: week 4 of 6.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it looks, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. Load tests, router measurements and the demo are not done yet.
 
