@@ -1,5 +1,7 @@
 # LLM gateway
 
+[![Checks](https://github.com/Rathinkiran/LLM-Gateway/actions/workflows/checks.yml/badge.svg)](https://github.com/Rathinkiran/LLM-Gateway/actions/workflows/checks.yml)
+
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL and API key.
 
 **Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it is, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
@@ -8,19 +10,22 @@ One API between apps and AI models. It uses the OpenAI request format, so an app
 
 ## How it works
 
-```
- App (OpenAI format + API key)
-   |
-   v
- Check key -> choose models -> saved answer? --yes--> reply
-                                    |
-                                    no
-                                    v
- For each model, until one gives a valid answer:
-   pick a server -> reserve limits and budget -> take a slot -> call
-                                    |
-                                    v
- Check JSON -> reply -> save the log in the background
+```mermaid
+flowchart TD
+    app["App<br/>OpenAI format + API key"] --> key["Check the key"]
+    key --> route["Choose the models, in order"]
+    route --> cache{"Saved answer?"}
+    cache -- yes --> reply["Reply"]
+    cache -- no --> server["Pick a healthy server"]
+    subgraph each["For each model, until one gives a valid answer"]
+        server --> reserve["Reserve limits and budget"]
+        reserve --> slot["Take a slot"]
+        slot --> ask["Ask the model"]
+        ask --> valid{"Worked, and valid<br/>if JSON was asked for?"}
+        valid -- "no: retry, repair or next model" --> server
+    end
+    valid -- yes --> reply
+    reply --> log["Save the log in the background"]
 ```
 
 | Part | Used for |
@@ -90,7 +95,26 @@ These results are for these two models and short questions. Another small model 
 
 ## Run it
 
-You need Node.js 24.11 or later, pnpm, and Docker Desktop.
+You only need Docker. This starts PostgreSQL, Redis, two fake models and the gateway on http://127.0.0.1:3000:
+
+```bash
+docker compose up --build --detach --wait gateway
+```
+
+The admin key is `local-demo-admin-key`, unless `ADMIN_API_KEY` is set. Only this computer can reach the ports. `docker compose down` stops it and keeps the data.
+
+With Node.js 24.11 or later, see it work:
+
+```bash
+node --env-file-if-exists=.env demo/ask.ts       # asks, switches the first model off, asks again
+node --env-file-if-exists=.env demo/outage.ts    # 75 seconds of traffic with an outage in the middle
+```
+
+To use local models instead, [start Ollama](#models) and put `DEFAULT_MODEL=local-4b FALLBACK_MODELS=local-9b` before the `docker compose` command. The fake-model demos above then no longer apply.
+
+### For development
+
+This runs the gateway outside Docker, with its own separate data. It uses the same ports, so stop the one above first. You need Node.js 24.11 or later, pnpm, and Docker.
 
 ```bash
 cp .env.example .env    # then set ADMIN_API_KEY, for example with: openssl rand -hex 32
@@ -112,6 +136,7 @@ Create an app and a key. The key is shown only once:
 ```bash
 source .env
 
+# For the one-command start without a .env: ADMIN_API_KEY=local-demo-admin-key
 curl http://127.0.0.1:3000/admin/apps \
   -H "authorization: Bearer $ADMIN_API_KEY" -H 'content-type: application/json' \
   -d '{"name":"demo","requests_per_min":60,"tokens_per_min":100000,"monthly_budget":1}'
@@ -226,11 +251,15 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 
 ## Charts
 
+![Dashboard during an outage test: fake-b takes over while fake-a is off, and the error rate stays at zero](docs/dashboard-outage.png)
+
+The dashboard during `demo/outage.ts`.
+
 ```bash
 pnpm monitoring:up    # Prometheus and Grafana, both only on this computer
 ```
 
-Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Cache hits have their own `cache` line, so they do not make a model look faster. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
+Both ways of running the gateway work with it. Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Cache hits have their own `cache` line, so they do not make a model look faster. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
 
 ## Admin endpoints
 
@@ -302,6 +331,8 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 `answers.spec.ts` covers the cache, both ways of choosing a model, JSON checks, load balancing and metrics.
 
+On every push, GitHub builds the project, checks the types, runs these tests, and tries the one-command start ([checks.yml](.github/workflows/checks.yml)).
+
 There are 155 tests: 143 for the gateway and 12 for the fake provider. The load tests are separate (`pnpm load`), and so are the routing experiments in [apps/gateway/router-eval/](apps/gateway/router-eval/).
 
 ## Notes
@@ -317,7 +348,4 @@ There are 155 tests: 143 for the gateway and 12 for the fake provider. The load 
 
 ## What is next
 
-- Start everything with one command.
-- Run the tests on every push.
-- A short demo video: switch a model off under load and watch it recover.
 - Test the first-word check with models that are further apart, and for JSON, tools and thinking.

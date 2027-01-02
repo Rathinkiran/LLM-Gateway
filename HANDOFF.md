@@ -4,10 +4,10 @@ Written 1 January 2027, updated 2 January 2027. This file is meant to be enough 
 
 **Where it stands (updated 2 January 2027)**
 
-- The gateway is built and tested. Left: the one-command start, automatic checks on GitHub, and the demo video. Two optional ideas were dropped (section 3).
+- The gateway is built, tested and measured. It starts with one command, and the demo scripts, GitHub checks, diagram and dashboard picture are in place.
 - The load tests have been run. Results are in `results/` and in the README.
 - Routing by the small model's first word passed its test on 600 new questions, and is in the gateway. The embedding router failed its test and was not added. See [Results](#13-results-so-far).
-- **Next step:** the one-command start. See [Step 4](#step-4-presentation).
+- **Next step:** push, check that the first GitHub run passes, then finish the GitHub page. See [Step 4](#step-4-presentation).
 
 **Contents**
 
@@ -382,6 +382,7 @@ In `.env`, which Git ignores. `.env.example` explains all of them except `SLOT_E
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL`, `REDIS_URL`, `ADMIN_API_KEY` | Required | |
+| `LISTEN_HOST` | `127.0.0.1` | Address to listen on. Must be `0.0.0.0` inside a container |
 | `PORT`, `METRICS_PORT` | 3000, 9464 | Each gateway needs its own |
 | `DEFAULT_MODEL`, `FALLBACK_MODELS` | `fake-a`, `fake-b` | Models `auto` can use |
 | `REQUEST_DEADLINE_MS` | 60000 | Whole request |
@@ -421,7 +422,12 @@ apps/
     load/           load tests
     router-eval/    compares routing methods on 600 questions. Its data/ folder is not in Git
   fake-provider/    fake models and their tests
-infra/              Docker Compose, Prometheus, Grafana dashboard
+compose.yaml        one-command start, with its own data
+Dockerfile          images for the gateway and the fake provider
+demo/               ask.ts (fallback check), outage.ts (traffic with an outage)
+.github/workflows/  checks on every push
+docs/               dashboard picture
+infra/              development databases, Prometheus, Grafana dashboard
 results/            load test and routing results
 README.md           user guide
 ```
@@ -465,6 +471,10 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 9. **Checked Ollama's API.** Its docs suggested that only the native API returns logprobs. In fact `/v1/chat/completions` returns the same value, also while streaming: 12 of 12 questions matched. So the gateway needs no extra call. It starts the small model's answer and either continues it or stops it.
 10. **Built it into the gateway**, with 15 new tests and one new migration.
 11. **Checked it with the real models** through a running gateway (`router-eval/live.ts`). See section 13.
+
+12. **One-command start.** `compose.yaml` is a separate Docker project (`llm-gateway-demo`), so it never touches the development database. After the migration, a small step changes the model addresses to the ones inside Docker. Tested from a clean copy of the files.
+13. **Demo scripts and GitHub checks.** One job runs the build, type check and all tests. The other runs the one-command start and `demo/ask.ts`.
+14. **Dashboard.** The first chart now shows requests by model, so a takeover is visible. The error chart goes from 0 to 100%. Paused servers moved to the top four charts.
 
 **Files added or changed for the first-word check**
 
@@ -527,7 +537,18 @@ Needs Node.js 24.11 or later, pnpm and Docker Desktop. On this Mac, `docker` is 
 export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
 ```
 
-### Start
+### Start everything with one command
+
+Needs only Docker. It has its own data, and uses ports 3000, 4001, 4002 and 9464.
+
+```bash
+docker compose up --build --detach --wait gateway
+node --env-file-if-exists=.env demo/ask.ts       # checks fallback
+node --env-file-if-exists=.env demo/outage.ts    # 75 seconds of traffic with an outage
+docker compose down
+```
+
+### Start for development
 
 ```bash
 cp .env.example .env   # new machine only; then set ADMIN_API_KEY (openssl rand -hex 32)
@@ -738,24 +759,17 @@ These are not saved as result files.
 - [x] Step 1: run the load tests
 - [x] Step 2: save and report the results
 - [x] Step 3: routing: the embedding router failed its test, the first-word check passed and was added
-- [ ] **Step 4: presentation** <- next
+- [ ] **Step 4: presentation** <- nearly done
 
 ### Step 4: presentation
 
-Do these in order.
-
-1. **One-command start** <- start here. Today it takes 5 commands and 2 terminals. Aim for one `docker compose` command that starts PostgreSQL, Redis, the migration, both fake models and the gateway.
-   - Write a Dockerfile for the gateway and one for the fake provider. Neither exists yet.
-   - Inside Docker, the fake models have other addresses than `127.0.0.1`, so `models.base_urls` must be set for that setup.
-   - The gateway and its metrics listen only on `127.0.0.1`. In a container that has to be a setting. Keep the ports open only to this computer.
-   - Done when a fresh clone answers a request after that one command.
-2. **Automatic checks on GitHub.** Run the build, type check and all tests on every push, with PostgreSQL and Redis as services.
-3. **README diagram as a picture**, and a screenshot of the Grafana dashboard during an outage test.
-4. **2-minute demo video:**
-   - Send traffic and show the dashboard.
-   - Switch off `fake-a`, and show that requests still succeed. Switch it on, and show the recovery.
-   - Ask an easy and a hard question with the local models, and show which one answered and why.
-5. **Resume and GitHub page:** add the repository link, a short description and topics.
+- [x] One-command start
+- [x] GitHub checks written. **They only run after a push.** Look at the first run. The tests use short waits (200 to 700 ms), so a slow GitHub computer could make one fail by chance
+- [x] README diagram and dashboard picture
+- [x] Demo video recorded. It is not in Git, because of its size
+- [ ] Add the video to the README: edit it on github.com and drag the file in
+- [ ] GitHub page: description and topics, under the gear next to "About"
+- [ ] Resume: add the repository link
 
 ### Ideas to improve the routing
 
@@ -777,7 +791,7 @@ Each needs new hidden questions. Both sets so far are used up.
 ## 15. Known limits
 
 - Everything runs on one computer, with one Redis and one PostgreSQL. Several gateways can run, but those two are single copies.
-- The gateway has no HTTPS and listens only on this computer. Put a proxy with HTTPS in front before exposing it.
+- The gateway has no HTTPS and listens only on this computer, unless `LISTEN_HOST` is changed. Put a proxy with HTTPS in front before exposing it.
 - Prices are placeholders, so cost is an estimate.
 - The first-word check is proven only for `qwen3.5:4b` with `qwen3.5:9b`, short English questions and thinking off. Another small model needs its own cut-off.
 - With `local-4b` and `local-9b` on a 16 GB Mac, the first-word check costs time, because the models take turns in memory.
@@ -788,7 +802,7 @@ Each needs new hidden questions. Both sets so far are used up.
 - If a gateway crashes during a Redis outage, Redis never learns what it spent. PostgreSQL still has it.
 - Calls that were running when Redis failed can take an app slightly over its budget.
 - Logs waiting in memory are lost if the gateway stops while both stores are down.
-- Model names in the code and tests are for this setup. There is no CI and no deployment.
+- Model names in the code and tests are for this setup. There is no deployment.
 
 ## 16. Interview answers
 
@@ -816,4 +830,4 @@ Each needs new hidden questions. Both sets so far are used up.
 - Never claim a number that no saved test supports. In particular, do not say the routing is faster: on this Mac it is slower.
 - Do not tune the routing on either question set again. Both are used up.
 
-**To start, say:** "Read HANDOFF.md and continue from Step 4 in section 14."
+**To start, say:** "Read HANDOFF.md and finish Step 4 in section 14."
