@@ -253,7 +253,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 
 ![Dashboard during an outage test: fake-b takes over while fake-a is off, and the error rate stays at zero](docs/dashboard-outage.png)
 
-The dashboard during `demo/outage.ts`.
+The dashboard during `demo/outage.ts`. Only `fake-a` is given a 100 ms delay there, so `fake-b` looks faster once `fake-a` is paused. The latency chart is rounded up to wide steps. The measured times are in [Results](#results).
 
 ```bash
 pnpm monitoring:up    # Prometheus and Grafana, both only on this computer

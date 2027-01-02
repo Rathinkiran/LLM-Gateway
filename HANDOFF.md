@@ -490,7 +490,7 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 
 **Git state**
 
-- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. Later commits only update this file.
+- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. `3da8755`: one-command start and demo scripts. `73f8447`: GitHub checks. `6d20652`: dashboard and docs.
 - Everything up to `77a7ce3` is on `main` at GitHub (`Rathinkiran/LLM-Gateway`). Run `git status -sb` to see if anything newer is not pushed yet. Push only after the user says yes.
 
 **State of this Mac when this was written**
@@ -766,7 +766,7 @@ These are not saved as result files.
 - [x] One-command start
 - [x] GitHub checks written. **They only run after a push.** Look at the first run. The tests use short waits (200 to 700 ms), so a slow GitHub computer could make one fail by chance
 - [x] README diagram and dashboard picture
-- [x] Demo video recorded. It is not in Git, because of its size
+- [x] Demo video recorded. It is not in Git, because of its size. On this Mac it is `~/Downloads/llm-gateway-demo.mp4`
 - [ ] Add the video to the README: edit it on github.com and drag the file in
 - [ ] GitHub page: description and topics, under the gear next to "About"
 - [ ] Resume: add the repository link
