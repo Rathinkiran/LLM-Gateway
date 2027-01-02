@@ -56,6 +56,8 @@ export interface AnsweredBy {
   fallback: boolean;
   /** "skip" if this request must not use the cache, or Redis is down. */
   cache: 'hit' | 'miss' | 'skip';
+  /** Why this model, as saved in requests.route_reason. */
+  reason: string;
 }
 
 /** A complete, checked answer. */
@@ -236,7 +238,7 @@ export class ChatService {
         appId: app.id,
         promptHash: hash(run.req.messages),
         tier: (answer?.model ?? run.models[0])?.tier ?? null,
-        routeReason: [run.reason, ...failures.map(({ model, reason }) => `${model} failed: ${reason}`)].join('; '),
+        routeReason: fullReason(run),
         finalModelId: answer?.model.id ?? null,
         cacheHit: hit,
         status: answer ? 'success' : 'error',
@@ -462,10 +464,15 @@ export class ChatService {
 const msSince = (start: number) => Math.round(performance.now() - start);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex');
 
+/** Such as "score=2: reasoning; fake-b failed: connection". */
+const fullReason = ({ reason, failures }: Run) =>
+  [reason, ...failures.map((failure) => `${failure.model} failed: ${failure.reason}`)].join('; ');
+
 const answeredBy = (run: Run, model: string): AnsweredBy => ({
   model,
   fallback: run.failures.length > 0,
   cache: run.cache,
+  reason: fullReason(run),
 });
 
 /** True once a chunk carries text, thinking or a tool call, or ends the reply. The first chunk often has only a role. */

@@ -61,6 +61,7 @@ const headersFor = (by: AnsweredBy) => ({
   'x-gateway-model': by.model,
   'x-gateway-fallback': String(by.fallback),
   'x-gateway-cache': by.cache,
+  'x-gateway-reason': by.reason,
 });
 
 const cacheOptions = ({ headers }: AppRequest): CacheOptions => ({

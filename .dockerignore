@@ -5,7 +5,7 @@
 .git
 .github
 docs
-demo
+demo/*.ts
 results
 apps/gateway/router-eval/data
 PRIVATE-NOTES.md

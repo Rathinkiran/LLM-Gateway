@@ -1,4 +1,4 @@
-# One file for both apps: the targets are "gateway" and "fake-provider".
+# One file for everything: the targets are "gateway", "fake-provider" and "playground".
 FROM node:24-alpine AS base
 RUN npm install --global pnpm@12.15.0
 WORKDIR /app
@@ -33,3 +33,9 @@ COPY --from=build /app/apps/fake-provider/dist /app/apps/fake-provider/dist
 WORKDIR /app/apps/fake-provider
 USER node
 CMD ["node", "dist/main.js"]
+
+FROM runtime AS playground
+COPY demo/playground /app
+WORKDIR /app
+USER node
+CMD ["node", "server.ts"]

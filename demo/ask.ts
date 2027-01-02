@@ -1,4 +1,4 @@
-import { ask, controlFakeA, newKey, resetFakeA } from './client.ts';
+import { ask, askPlayground, controlFakeA, newKey, resetFakeA } from './client.ts';
 
 /** Asks once, switches the first model off, and asks again. Fails if the second model does not take over. */
 const key = await newKey();
@@ -14,6 +14,9 @@ async function expect(model: string, fallback: boolean) {
 
 await resetFakeA();
 await expect('fake-a', false);
+const reason = await askPlayground('Compare A and B');
+if (reason !== 'score=2: reasoning') throw new Error(`The playground gave the wrong reason: ${reason}`);
+console.log('The playground on http://127.0.0.1:3002 works too');
 console.log('Switching fake-a off');
 await controlFakeA({ down: true });
 try {

@@ -94,6 +94,7 @@ describe('cache, routing and format checks', () => {
     });
   const cacheOf = (res: Response) => res.headers.get('x-gateway-cache');
   const modelOf = (res: Response) => res.headers.get('x-gateway-model');
+  const reasonOf = (res: Response) => res.headers.get('x-gateway-reason');
   const contentOf = async (res: Response) => ((await res.json()) as any).choices[0].message.content;
   const streamed = (text: string) =>
     text
@@ -254,6 +255,7 @@ describe('cache, routing and format checks', () => {
     it('sends hard requests to the large model, easy ones to the small one, and saves why', async () => {
       const hard = await send({ messages: [{ role: 'user', content: 'Compare A and B' }] });
       expect([modelOf(hard), hard.headers.get('x-gateway-fallback')]).toEqual(['fake-b', 'false']);
+      expect(reasonOf(hard)).toBe('score=2: reasoning');
       expect(modelOf(await send())).toBe('fake-a');
       const { requests } = await saved();
       expect(requests.map((row: any) => [row.tier, row.route_reason])).toEqual([
@@ -288,6 +290,7 @@ describe('cache, routing and format checks', () => {
     it.each([false, true])('stops an unsure small model and uses the large one, with stream=%s', async (stream) => {
       await control('fake-a', { firstLogprob: -0.5, chunkDelayMs: 50 });
       const res = await ask({ stream });
+      expect(reasonOf(res)).toBe('first word 60.7% sure, so large model');
       // Not a fallback: no model failed.
       expect([modelOf(res), res.headers.get('x-gateway-fallback')]).toEqual(['fake-b', 'false']);
       const text = await res.text();
@@ -321,6 +324,7 @@ describe('cache, routing and format checks', () => {
       await control('fake-b', { down: true });
       const res = await ask();
       expect([res.status, modelOf(res), res.headers.get('x-gateway-fallback')]).toEqual([200, 'fake-a', 'true']);
+      expect(reasonOf(res)).toBe('first word 60.7% sure, so large model; fake-b failed: connection');
       expect(await reasons()).toEqual(['first word 60.7% sure, so large model; fake-b failed: connection']);
     });
 

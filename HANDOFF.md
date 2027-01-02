@@ -359,7 +359,7 @@ A server's ID is the model's ID plus a short hash of its URL.
 | `PATCH /admin/models/:id` | Admin | `{"enabled": false}` turns a model off |
 | `GET /admin/usage?days=30` | Admin | Requests, errors, cache hits, tokens and cost by day, app and model |
 
-**Reply headers:** `x-gateway-model`, `x-gateway-fallback` (`true` if it was not the first choice), `x-gateway-cache` (`hit`, `miss` or `skip`), `x-request-id`.
+**Reply headers:** `x-gateway-model`, `x-gateway-fallback` (`true` if it was not the first choice), `x-gateway-cache` (`hit`, `miss` or `skip`), `x-gateway-reason` (why this model, as in `requests.route_reason`), `x-request-id`.
 
 **Errors** use the OpenAI shape. The main codes are:
 
@@ -422,7 +422,7 @@ apps/
   fake-provider/    fake models and their tests
 compose.yaml        one-command start, with its own data
 Dockerfile          images for the gateway and the fake provider
-demo/               ask.ts (fallback check), outage.ts (traffic with an outage)
+demo/               ask.ts (fallback check), outage.ts (traffic with an outage), playground/ (test page and its small server)
 .github/workflows/  checks on every push
 docs/               dashboard picture
 infra/              development databases, Prometheus, Grafana dashboard
@@ -473,6 +473,7 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 12. **One-command start.** `compose.yaml` is a separate Docker project (`llm-gateway-demo`), so it never touches the development database. After the migration, a small step changes the model addresses to the ones inside Docker. Tested from a clean copy of the files.
 13. **Demo scripts and GitHub checks.** One job runs the build, type check and all tests. The other runs the one-command start and `demo/ask.ts`.
 14. **Dashboard.** The first chart now shows requests by model, so a takeover is visible. The error chart goes from 0 to 100%. Paused servers moved to the top four charts.
+15. **Playground page.** `demo/playground/` shows the path of each question, the model and the reason. Its server holds the app key and accepts only requests from this computer. A second gateway, `gateway-local`, lets the page offer fake and real models side by side. The gateway now sends its reason in `x-gateway-reason`.
 
 **Files added or changed for the first-word check**
 
@@ -537,10 +538,10 @@ export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
 
 ### Start everything with one command
 
-Needs only Docker. It has its own data, and uses ports 3000, 4001, 4002 and 9464.
+Needs only Docker. It has its own data, and uses ports 3000, 3002, 4001, 4002 and 9464.
 
 ```bash
-docker compose up --build --detach --wait gateway
+docker compose up --build --detach --wait playground    # page: http://127.0.0.1:3002
 node --env-file-if-exists=.env demo/ask.ts       # checks fallback
 node --env-file-if-exists=.env demo/outage.ts    # 75 seconds of traffic with an outage
 docker compose down

@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gateway playground</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 16h9l7-9h12M11 16l7 9h12' fill='none' stroke='%230a5cff' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#101114,#f1f2f4);--soft:light-dark(#5b5f68,#a5abb6);--rule:light-dark(#d5d7dc,#343a45);--field:light-dark(#fff,#171b22);--small:light-dark(#0a5cff,#5b93ff);--large:light-dark(#d9231c,#ff6259);--off:light-dark(#b9bcc4,#4a515e);--warn:light-dark(#fff1c7,#3b2f0c)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1120px;margin:auto;padding:28px max(4vw,16px) 64px}
+h1{font-size:clamp(30px,4vw,40px);font-weight:800;line-height:1.05;margin:0;letter-spacing:-.02em}
+h2{font-size:20px;font-weight:800;margin:44px 0 8px}
+p{margin:0}
+header{display:flex;flex-wrap:wrap;gap:16px 32px;justify-content:space-between;align-items:center}
+button,select,textarea{font:inherit;color:inherit}
+button,select,.seg label{min-height:44px;border:2px solid var(--rule);border-radius:8px;background:var(--field);padding:8px 16px;cursor:pointer}
+button:hover,select:hover{border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--small);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+.go{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;padding-inline:28px}
+.seg{display:flex;border:0;padding:0;margin:0}
+.seg label{display:flex;align-items:center;border-radius:0;margin-left:-2px;font-weight:600}
+.seg label:first-of-type{border-radius:8px 0 0 8px;margin:0}.seg label:last-of-type{border-radius:0 8px 8px 0}
+.seg input{position:absolute;opacity:0}
+.seg label:has(:checked){background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg label:has(:focus-visible){outline:3px solid var(--small);outline-offset:2px}
+#note{background:var(--warn);border-radius:8px;padding:12px 16px;margin-top:20px;overflow-wrap:anywhere}
+#note code{font-size:14px}
+#map{display:block;width:100%;height:250px;margin:20px 0 4px;overflow:visible}
+#map text{fill:var(--ink);font-weight:600;font-size:15px}
+#map .sub{fill:var(--soft);font-weight:400;font-size:13px}
+#map path{fill:none;stroke-width:10;stroke-linejoin:round;stroke-linecap:round}
+#map circle{fill:var(--bg);stroke-width:5}
+.run{stroke-dasharray:1;animation:run .7s ease-out both}
+@keyframes run{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){.run{animation:none}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:start}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+textarea{display:block;width:100%;min-height:128px;resize:vertical;border:2px solid var(--rule);border-radius:8px;background:var(--field);padding:12px 14px;margin-top:6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+.row label{display:flex;gap:8px;align-items:center;min-height:44px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--small)}
+b,strong,label.title{font-weight:600}
+#tries button{text-align:left;font-size:15px}
+#why{font-size:20px;line-height:1.35;font-weight:600;margin-top:4px;text-wrap:balance}
+#answer{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:16px;padding-top:16px;border-top:2px solid var(--rule);min-height:72px;max-height:360px;overflow-y:auto}
+#facts,.soft{color:var(--soft);font-size:15px}
+#facts{margin-top:12px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;color:var(--soft);font-weight:600}
+th,td{padding:10px 16px 10px 0;border-bottom:1px solid var(--rule);vertical-align:top;overflow-wrap:anywhere}
+td:nth-child(2){white-space:nowrap;font-weight:600}td:last-child{white-space:nowrap}
+@media(max-width:600px){thead{display:none}tr{display:block;padding-block:10px;border-bottom:1px solid var(--rule)}td{display:block;border:0;padding:2px 0}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Which model answers?</h1>
+  <fieldset class="seg" id="sets">
+    <label><input type="radio" name="set" value="fake" id="set-fake" checked>Fake models</label>
+    <label><input type="radio" name="set" value="real" id="set-real">Real models</label>
+  </fieldset>
+</header>
+<p id="note" role="status" hidden></p>
+<svg id="map" role="img" aria-label="The path of the question"></svg>
+
+<div class="two">
+  <form id="form">
+    <label class="title" for="prompt">Your question</label>
+    <textarea id="prompt" maxlength="20000"></textarea>
+    <div class="row">
+      <button class="go" id="ask">Ask</button>
+      <button type="button" id="stop" hidden>Stop</button>
+      <label for="model">Model <select id="model"></select></label>
+      <label for="cache"><input type="checkbox" id="cache">Use saved answers</label>
+    </div>
+    <p class="soft" style="margin-top:20px">Try one of these</p>
+    <div class="row" id="tries" style="margin-top:6px"></div>
+    <div id="switches">
+      <p class="soft" style="margin-top:20px">Break something, then ask again</p>
+      <div class="row" id="downs" style="margin-top:6px"></div>
+    </div>
+  </form>
+  <section aria-live="polite">
+    <b>What happened</b>
+    <p id="why">Ask a question to see its path.</p>
+    <div id="answer"></div>
+    <p id="facts"></p>
+  </section>
+</div>
+
+<div id="past" hidden>
+  <h2>Earlier questions</h2>
+  <table><thead><tr><th>Question</th><th>Answered by</th><th>Why</th><th>Time</th></tr></thead><tbody id="rows"></tbody></table>
+</div>
+</main>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const SETS = {
+  fake: { models: ['fake-a', 'fake-b'], tries: ['Classify: my order is late', 'Compare two ways to store passwords, and plan a migration'] },
+  real: { models: ['local-4b', 'local-9b'], tries: ['What is the capital of France? Answer in one word.', 'Which is heavier, a mole of iron or a mole of copper? Answer in one word.'] },
+};
+let set = 'fake', down = {}, status = null, path = null, asking = null;
+const past = [];
+const isDown = (model) => down[model] === true;
+
+/** Turns the gateway's short reason into plain sentences. */
+function explain({ model, reason, cache }) {
+  if (cache === 'hit') return 'The same question was asked before, so the saved answer was used. No model was called.';
+  const [small] = SETS[set].models;
+  const [first, ...rest] = reason.split('; ');
+  const word = first.match(/^first word ([\d.]+)% sure(, so large model)?$/);
+  const score = first.match(/^score=(-?\d+)(?:: (.+))?$/);
+  const out = [];
+  if (first === 'named by app') out.push(`You chose ${model}, so the gateway did not pick.`);
+  else if (word) out.push(word[2] ? `${small} was only ${word[1]}% sure of its first word, so the large model took over.` : `${small} was ${word[1]}% sure of its first word, so it kept the question.`);
+  else if (first === 'first word without a score') out.push(`${small} gave no score for its first word, so it kept the question.`);
+  else if (score) {
+    const signs = score[2] ? ` (${score[2]})` : '';
+    out.push(Number(score[1]) >= 2 ? `The question looks hard${signs}, so the large model goes first.` : `The question looks easy${signs}, so the small model goes first.`);
+  }
+  for (const text of rest) {
+    const failed = text.match(/^(\S+) failed: (.+)$/);
+    if (failed) out.push(`${failed[1]} ${failed[2] === 'model_unavailable' ? 'is paused because it kept failing' : `failed (${failed[2].replaceAll('_', ' ')})`}, so ${model} answered.`);
+  }
+  return out.join(' ');
+}
+
+/** The models the question visited, in order. */
+function visited({ model, reason, cache }) {
+  if (cache === 'hit') return [];
+  const names = [];
+  if (/so large model/.test(reason)) names.push(SETS[set].models[0]);
+  for (const [, name] of reason.matchAll(/(\S+) failed: /g)) if (!names.includes(name)) names.push(name);
+  return [...names.filter((name) => name !== model), model];
+}
+
+function draw() {
+  const svg = $('map'), w = svg.clientWidth;
+  if (!w) return;
+  const [small, large] = SETS[set].models;
+  const edge = w < 520 ? 34 : 60, mid = 120, up = 50, lo = 190;
+  const x = { start: edge, gate: w * 0.3, model: w * 0.6, end: w - edge };
+  const bend = Math.min(70, (x.model - x.gate) * 0.6);
+  const colour = { [small]: 'var(--small)', [large]: 'var(--large)' }, y = { [small]: up, [large]: lo };
+  const into = (m) => `M${x.gate} ${mid}L${x.gate + bend} ${y[m]}H${x.model}`;
+  const out = (m) => `M${x.model} ${y[m]}H${x.end - bend}L${x.end} ${mid}`;
+  const line = (d, c, n) => `<path d="${d}" stroke="${c}"${n === undefined ? '' : ` class="run" pathLength="1" style="animation-delay:${n * 0.5}s"`}/>`;
+  let s = line(`M${x.start} ${mid}H${x.gate}`, 'var(--off)');
+  for (const m of [small, large]) s += line(into(m), 'var(--off)') + line(out(m), 'var(--off)');
+  const went = path?.set === set ? path : null;
+  if (went) {
+    s += line(`M${x.start} ${mid}H${x.gate}`, 'var(--ink)', 0);
+    went.stops.forEach((m, i) => {
+      s += line(i ? `M${x.model} ${y[went.stops[i - 1]]}V${y[m]}` : into(m), colour[m], i + 1);
+      if (i === went.stops.length - 1 && went.done) s += line(out(m), colour[m], i + 2);
+    });
+  }
+  const stop = (cx, cy, c, r = 11) => `<circle cx="${cx}" cy="${cy}" r="${r}" stroke="${c}"/>`;
+  const last = went?.stops.at(-1);
+  s += stop(x.start, mid, 'var(--ink)') + stop(x.gate, mid, 'var(--ink)', 15) + stop(x.end, mid, went?.done && last ? colour[last] : 'var(--ink)');
+  const text = (cx, cy, t, sub, side = 'middle') => `<g style="text-anchor:${side}"><text x="${cx}" y="${cy}">${esc(t)}</text>${sub ? `<text class="sub" x="${cx}" y="${cy + 18}">${esc(sub)}</text>` : ''}</g>`;
+  s += text(x.start, mid - 24, 'You') + text(x.gate + 8, mid + 40, 'Gateway', went?.cache === 'hit' ? 'saved answer' : '', 'end') + text(x.end - 12, mid + 36, 'Answer', '', 'start');
+  for (const m of [small, large]) {
+    s += stop(x.model, y[m], isDown(m) ? 'var(--off)' : colour[m], 13);
+    if (isDown(m)) s += `<path d="M${x.model - 6} ${y[m] - 6}l12 12m0 -12l-12 12" stroke="var(--ink)" style="stroke-width:4"/>`;
+    const note = isDown(m) ? 'switched off' : went?.stops.includes(m) && m !== last ? (went.reason.includes(`${m} failed`) ? 'failed' : 'handed over') : m === small ? 'small model' : 'large model';
+    s += m === small ? text(x.model, up - 36, m, note) : text(x.model, lo + 36, m, note);
+  }
+  svg.innerHTML = s;
+}
+
+function controls() {
+  const { models, tries } = SETS[set];
+  const kept = $('model').value;
+  $('model').innerHTML = ['auto', ...models].map((m) => `<option value="${m}">${m === 'auto' ? 'Let the gateway pick' : m}</option>`).join('');
+  if (models.includes(kept)) $('model').value = kept;
+  $('tries').innerHTML = tries.map((t, i) => `<button type="button" data-try="${i}">${esc(t)}</button>`).join('');
+  $('switches').hidden = set !== 'fake';
+  $('downs').innerHTML = models.map((m) => `<button type="button" data-model="${m}">${isDown(m) ? 'Switch on' : 'Switch off'} ${m}</button>`).join('');
+  let note = '';
+  if (!status) note = 'The playground server cannot be reached. Start it with <code>docker compose up --build --detach --wait playground</code>';
+  else if (set === 'real' && !status.ollama) note = 'Real models need Ollama. Start it in a terminal: <code>OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 ollama serve</code>';
+  else if (set === 'real' && status.missing.length) note = `Download the missing models: ${status.missing.map((m) => `<code>ollama pull ${esc(m)}</code>`).join(' and ')}`;
+  else if (set === 'fake') note = 'Fake models always give the same short reply. They show the path, not a real answer.';
+  $('note').innerHTML = note;
+  $('note').hidden = !note;
+}
+
+function refresh(next) {
+  const before = JSON.stringify([status, down]);
+  status = next;
+  if (next) down = next.down;
+  if (JSON.stringify([status, down]) !== before) { controls(); draw(); }
+}
+const check = () => fetch('/api/status').then((r) => (r.ok ? r.json() : null)).catch(() => null).then(refresh);
+
+/** Reads server-sent events and calls back for each one. */
+async function events(body, each) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    text += value;
+    const parts = text.split('\n\n');
+    text = parts.pop();
+    for (const part of parts) if (part.startsWith('data: ')) each(part.slice(6));
+  }
+}
+
+async function ask() {
+  const prompt = $('prompt').value.trim();
+  if (asking || !prompt) return void $('prompt').focus();
+  const mine = (asking = new AbortController());
+  const started = performance.now();
+  const seconds = () => `${((performance.now() - started) / 1000).toFixed(performance.now() - started < 1000 ? 2 : 1)} s`;
+  $('ask').disabled = true;
+  $('stop').hidden = false;
+  for (const input of document.getElementsByName('set')) input.disabled = true;
+  path = { set, stops: [] };
+  $('why').textContent = 'Waiting for the gateway…';
+  $('answer').textContent = $('facts').textContent = '';
+  draw();
+  const clock = setInterval(() => ($('facts').textContent = seconds()), 100);
+  const row = { prompt, model: 'None', why: '', time: '' };
+  let usage, ended = false;
+  try {
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ set, model: $('model').value, prompt, cache: $('cache').checked }),
+      signal: mine.signal,
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `Error ${res.status}`);
+    const by = { model: res.headers.get('x-gateway-model'), reason: res.headers.get('x-gateway-reason') ?? '', cache: res.headers.get('x-gateway-cache') };
+    path = { set, stops: visited(by), done: true, cache: by.cache, reason: by.reason };
+    row.model = by.cache === 'hit' ? 'Saved answer' : by.model;
+    row.why = $('why').textContent = explain(by);
+    draw();
+    await events(res.body, (data) => {
+      if (data === '[DONE]') return void (ended = true);
+      const chunk = JSON.parse(data);
+      if (chunk.error) throw new Error(chunk.error.message);
+      usage = chunk.usage ?? usage;
+      $('answer').append(chunk.choices?.[0]?.delta?.content ?? '');
+    });
+    if (!ended) throw new Error('The answer broke off halfway');
+  } catch (error) {
+    const text = mine.signal.aborted ? 'You stopped this question.' : error.message;
+    if (row.model === 'None') { $('why').textContent = mine.signal.aborted ? text : 'No model answered.'; $('answer').textContent = mine.signal.aborted ? '' : text; path = null; draw(); }
+    else $('answer').append(`\n\n${text}`);
+    row.why = row.why ? `${row.why} ${text}` : text;
+  } finally {
+    clearInterval(clock);
+    asking = null;
+    row.time = seconds();
+    $('facts').textContent = [row.time, usage && row.model !== 'Saved answer' && `${usage.prompt_tokens} tokens in, ${usage.completion_tokens} out`].filter(Boolean).join(' · ');
+    $('ask').disabled = false;
+    $('stop').hidden = true;
+    for (const input of document.getElementsByName('set')) input.disabled = false;
+    past.unshift(row);
+    past.length = Math.min(past.length, 20);
+    $('rows').innerHTML = past.map((r) => `<tr><td>${esc(r.prompt.length > 160 ? `${r.prompt.slice(0, 160)}…` : r.prompt)}</td><td>${esc(r.model)}</td><td>${esc(r.why)}</td><td>${r.time}</td></tr>`).join('');
+    $('past').hidden = false;
+  }
+}
+
+$('form').addEventListener('submit', (e) => { e.preventDefault(); ask(); });
+$('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(); } });
+$('stop').addEventListener('click', () => asking?.abort());
+$('tries').addEventListener('click', (e) => {
+  const i = e.target.dataset.try;
+  if (i === undefined) return;
+  $('prompt').value = SETS[set].tries[i];
+  ask();
+});
+$('downs').addEventListener('click', async (e) => {
+  const { model } = e.target.dataset;
+  if (!model) return;
+  e.target.disabled = true;
+  const res = await fetch('/api/switch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, down: !isDown(model) }) }).catch(() => null);
+  if (res?.ok) refresh(await res.json());
+  else check();
+  e.target.disabled = false;
+});
+$('sets').addEventListener('change', (e) => { set = e.target.value; path = null; $('prompt').value = SETS[set].tries[0]; controls(); draw(); });
+set = document.querySelector('[name=set]:checked').value;
+$('prompt').value ||= SETS[set].tries[0];
+controls();
+$('note').hidden = true;
+new ResizeObserver(draw).observe($('map'));
+check();
+setInterval(() => document.hidden || check(), 4000);
+}
+</script>
+</body>
+</html>

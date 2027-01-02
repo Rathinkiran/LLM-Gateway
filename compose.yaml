@@ -1,4 +1,4 @@
-# Starts the whole project: docker compose up --build --detach --wait gateway
+# Starts the whole project: docker compose up --build --detach --wait playground
 # It has its own data, apart from infra/docker-compose.yml, which is for development.
 name: llm-gateway-demo
 
@@ -67,18 +67,15 @@ services:
       timeout: 3s
       retries: 30
 
-  gateway:
+  gateway: &gateway
     build: { context: ., target: gateway }
     init: true
-    environment:
+    environment: &gateway-settings
       LISTEN_HOST: 0.0.0.0
       DATABASE_URL: postgres://gateway:gateway@postgres:5432/gateway
       REDIS_URL: redis://redis:6379
       # Only for trying it on your own computer. Set ADMIN_API_KEY for anything else.
       ADMIN_API_KEY: ${ADMIN_API_KEY:-local-demo-admin-key}
-      # For Ollama on this computer: DEFAULT_MODEL=local-4b FALLBACK_MODELS=local-9b
-      DEFAULT_MODEL: ${DEFAULT_MODEL:-fake-a}
-      FALLBACK_MODELS: ${FALLBACK_MODELS:-fake-b}
     # Only this computer can reach these ports.
     ports:
       - "127.0.0.1:3000:3000"
@@ -94,6 +91,39 @@ services:
       redis: { condition: service_healthy }
       fake-provider: { condition: service_healthy }
       model-addresses: { condition: service_completed_successfully }
+
+  # The same gateway and data, but "auto" picks from the models in Ollama on this computer.
+  gateway-local:
+    <<: *gateway
+    environment:
+      <<: *gateway-settings
+      DEFAULT_MODEL: local-4b
+      FALLBACK_MODELS: local-9b
+    ports: []
+
+  # A page to ask questions and see which model answers: http://127.0.0.1:3002
+  playground:
+    build: { context: ., target: playground }
+    init: true
+    environment:
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-local-demo-admin-key}
+      GATEWAY_URL: http://gateway:3000
+      LOCAL_GATEWAY_URL: http://gateway-local:3000
+      FAKE_A_URL: http://fake-provider:4001
+      FAKE_B_URL: http://fake-provider:4002
+      OLLAMA_URL: http://host.docker.internal:11434
+    ports:
+      - "127.0.0.1:3002:3002"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3002/api/status"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      gateway: { condition: service_healthy }
+      gateway-local: { condition: service_healthy }
 
 volumes:
   postgres-data:

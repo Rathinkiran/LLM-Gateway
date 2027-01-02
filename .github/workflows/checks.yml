@@ -54,7 +54,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: docker compose up --build --detach --wait gateway
+      - run: docker compose up --build --detach --wait playground
       - name: Ask a question, then switch the first model off and ask again
         run: node demo/ask.ts
       - if: failure()

@@ -95,22 +95,26 @@ These results are for these two models and short questions. Another small model 
 
 ## Run it
 
-You only need Docker. This starts PostgreSQL, Redis, two fake models and the gateway on http://127.0.0.1:3000:
+You only need Docker. This starts everything: PostgreSQL, Redis, two fake models, the gateway on http://127.0.0.1:3000 and a page to try it on http://127.0.0.1:3002:
 
 ```bash
-docker compose up --build --detach --wait gateway
+docker compose up --build --detach --wait playground
 ```
+
+**Open http://127.0.0.1:3002**, ask a question, and see which model answers and why. You can also switch a fake model off and watch the other one take over.
+
+![The playground: the small model is not sure enough, so the question moves to the large one](docs/playground.png)
+
+For real answers, [start Ollama](#models) and choose "Real models". The page keeps the app key on its server, and only this computer can open it.
 
 The admin key is `local-demo-admin-key`, unless `ADMIN_API_KEY` is set. Only this computer can reach the ports. `docker compose down` stops it and keeps the data.
 
-With Node.js 24.11 or later, see it work:
+With Node.js 24.11 or later, the same from a terminal:
 
 ```bash
 node --env-file-if-exists=.env demo/ask.ts       # asks, switches the first model off, asks again
 node --env-file-if-exists=.env demo/outage.ts    # 75 seconds of traffic with an outage in the middle
 ```
-
-To use local models instead, [start Ollama](#models) and put `DEFAULT_MODEL=local-4b FALLBACK_MODELS=local-9b` before the `docker compose` command. The fake-model demos above then no longer apply.
 
 ### For development
 
@@ -167,7 +171,7 @@ docker compose -f infra/docker-compose.yml exec postgres \
 
 ## Choosing a model
 
-`auto` picks from `DEFAULT_MODEL` and `FALLBACK_MODELS`, in one of two ways. The reason is saved in `requests.route_reason`.
+`auto` picks from `DEFAULT_MODEL` and `FALLBACK_MODELS`, in one of two ways. The reason is saved in `requests.route_reason` and sent back in the header `x-gateway-reason`.
 
 **First-word check.** The small model starts to answer. If it is less sure of its first word than `models.min_first_logprob` (80.6% for `local-4b`), it is stopped and the large model answers, for example `first word 60.7% sure, so large model`. The app never sees the stopped answer, and is charged only the safe upper limit for its prompt, plus one word. If the large model fails, the small one answers after all.
 
@@ -235,7 +239,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 
 - **Deadline:** queueing, retries and fallback all share one deadline, `REQUEST_DEADLINE_MS`.
 - **Circuit breaker:** if at least 10 calls were made in 30 seconds and half failed, the model is paused for 20 seconds. Then one test call decides if it is used again. The state is in Redis, so all gateways share it. `GET /admin/models` shows it. The pause applies to one server, so other servers of the same model stay in use.
-- **Headers:** `x-gateway-model` names the model that answered. `x-gateway-fallback` is `true` if it was not the first choice.
+- **Headers:** `x-gateway-model` names the model that answered. `x-gateway-fallback` is `true` if it was not the first choice. `x-gateway-reason` says why that model was used.
 - **Streaming:** another model can take over only before the first token. After that, a failure ends the stream with an error and no `[DONE]`.
 - **Disconnects:** if the app leaves, the model call is cancelled and its slot is freed.
 
@@ -282,7 +286,7 @@ All need `authorization: Bearer $ADMIN_API_KEY`.
 | `local-4b` | Ollama, `qwen3.5:4b` | `ollama pull qwen3.5:4b` (3.3 GB) |
 | `local-9b` | Ollama, `qwen3.5:9b` | `ollama pull qwen3.5:9b` (6.6 GB) |
 
-`auto` uses the fake models by default. For the local ones, set `DEFAULT_MODEL=local-4b` and `FALLBACK_MODELS=local-9b` in `.env`.
+`auto` uses the fake models by default. The playground has both. For the local ones in development, set `DEFAULT_MODEL=local-4b` and `FALLBACK_MODELS=local-9b` in `.env`.
 
 Run Ollama directly on macOS, not in Docker, so it can use the GPU:
 

@@ -39,3 +39,15 @@ export async function ask(key: string, question: string, extra: object = {}) {
 
 export const controlFakeA = (behaviour: object) => post(`${FAKE_A}/control`, behaviour);
 export const resetFakeA = () => post(`${FAKE_A}/control/reset`, {});
+
+/** Asks through the playground page's server, and returns why the model was chosen. */
+export async function askPlayground(prompt: string): Promise<string | null> {
+  const res = await fetch('http://127.0.0.1:3002/api/ask', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ set: 'fake', model: 'auto', prompt }),
+  });
+  const text = await res.text();
+  if (!res.ok || !text.includes('[DONE]')) throw new Error(`The playground answered ${res.status}: ${text}`);
+  return res.headers.get('x-gateway-reason');
+}
