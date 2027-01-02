@@ -171,7 +171,7 @@ Only for `"model": "auto"`. A named model is used exactly as asked, or the app g
    - The small model starts its answer as a stream with `logprobs: true`, even if the app did not ask for a stream.
    - Sure enough of the first word: it goes on, and nothing is lost.
    - Not sure: the gateway leaves the stream, which cancels the call. The large models go next, then the small one again without the check.
-   - An unsure call is not a failure. The breaker counts a success, the attempt is saved as `unsure`, `x-gateway-fallback` stays `false`, and only the prompt and one word are charged.
+   - An unsure call is not a failure. The breaker counts a success, the attempt is saved as `unsure`, `x-gateway-fallback` stays `false`, and the charge is the safe upper limit for the prompt plus one word, not a whole reply.
    - No score in the reply: the small model keeps the request.
    - It runs after the cache lookup, so a saved answer asks no model.
    - The code is `sureEnough` and `tryModels` in `chat.service.ts`, and `canCheckFirstWord` in `router.service.ts`.
@@ -653,7 +653,7 @@ How they work:
 
 | Test | Result |
 | --- | --- |
-| Added delay | 2.6 ms P50, 3.2 ms P95. Measured again after adding the first-word check; it was 2.5 and 2.8 before |
+| Added delay | 2.6 ms P50, 3.2 ms P95. Measured again with the new code; it was 2.5 and 2.8 before. The fake models have no cut-off, so the check itself does not run in this test |
 | First model down for 22 s | 8,799 of 8,799 succeeded. P95 426 ms during the outage |
 | The same without a second model | 0% during the outage |
 | Ramp to 800 a second | 100% succeeded. P95 is flat to 600, then rises to 114 ms |

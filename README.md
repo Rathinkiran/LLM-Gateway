@@ -144,7 +144,7 @@ docker compose -f infra/docker-compose.yml exec postgres \
 
 `auto` picks from `DEFAULT_MODEL` and `FALLBACK_MODELS`, in one of two ways. The reason is saved in `requests.route_reason`.
 
-**First-word check.** The small model starts to answer. If it is less sure of its first word than `models.min_first_logprob` (80.6% for `local-4b`), it is stopped and the large model answers, for example `first word 60.7% sure, so large model`. The app never sees the stopped answer, and pays only for its prompt and one word. If the large model fails, the small one answers after all.
+**First-word check.** The small model starts to answer. If it is less sure of its first word than `models.min_first_logprob` (80.6% for `local-4b`), it is stopped and the large model answers, for example `first word 60.7% sure, so large model`. The app never sees the stopped answer, and is charged only the safe upper limit for its prompt, plus one word. If the large model fails, the small one answers after all.
 
 It is used for plain text with `"reasoning_effort": "none"`, when the small model has a cut-off and a large model is available. To turn it off, set `min_first_logprob` to `NULL`.
 
