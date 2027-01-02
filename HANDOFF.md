@@ -765,8 +765,7 @@ These are not saved as result files.
 - [x] One-command start
 - [x] GitHub checks written. **They only run after a push.** Look at the first run. The tests use short waits (200 to 700 ms), so a slow GitHub computer could make one fail by chance
 - [x] README diagram and dashboard picture
-- [x] Demo video recorded. It is not in Git, because of its size. On this Mac it is `~/Downloads/llm-gateway-demo.mp4`
-- [ ] Add the video to the README: edit it on github.com and drag the file in
+- [x] Demo video in the README: `docs/demo.mp4`, with `docs/demo.gif` as a preview at 4 times the speed
 - [ ] GitHub page: description and topics, under the gear next to "About"
 - [ ] Resume: add the repository link
 

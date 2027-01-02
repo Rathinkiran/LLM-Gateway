@@ -6,7 +6,13 @@ One API between apps and AI models. It uses the OpenAI request format, so an app
 
 **Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it is, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
 
-**Contents:** [How it works](#how-it-works) · [Results](#results) · [Run it](#run-it) · [Choosing a model](#choosing-a-model) · [Cache](#cache) · [JSON answers](#json-answers) · [Limits](#limits) · [When a model fails](#when-a-model-fails) · [Outages](#when-redis-or-postgresql-is-down) · [Charts](#charts) · [Test](#test) · [What is next](#what-is-next)
+**Contents:** [Demo](#demo) · [How it works](#how-it-works) · [Results](#results) · [Run it](#run-it) · [Choosing a model](#choosing-a-model) · [Cache](#cache) · [JSON answers](#json-answers) · [Limits](#limits) · [When a model fails](#when-a-model-fails) · [Outages](#when-redis-or-postgresql-is-down) · [Charts](#charts) · [Test](#test) · [What is next](#what-is-next)
+
+## Demo
+
+[![A model is switched off under load, the other one takes over, and the first one recovers](docs/demo.gif)](docs/demo.mp4)
+
+4 times normal speed. [Watch the full video](docs/demo.mp4) (100 seconds, no sound). One model is off for 25 seconds, and all 3,750 requests still succeed. Then two real local models answer an easy and a hard question.
 
 ## How it works
 
