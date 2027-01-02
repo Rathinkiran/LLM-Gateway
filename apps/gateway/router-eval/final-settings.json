@@ -1,0 +1,6 @@
+{
+  "small": "qwen3.5:4b",
+  "large": "qwen3.5:9b",
+  "minLogprob": -0.21624408662319183,
+  "learnedFrom": 400
+}

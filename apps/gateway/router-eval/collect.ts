@@ -18,6 +18,9 @@ const OLLAMA = 'http://127.0.0.1:11434';
 const EMBEDDING_MODEL = 'nomic-embed-text';
 const MAX_TOKENS = 400;
 const LEARN_SHARE = 2 / 3;
+/** ROUTER_SET=final works on a second set of questions, all hidden, that shares none with the first. */
+const FINAL = process.env.ROUTER_SET === 'final';
+const SET = FINAL ? 'final-' : '';
 /** Rows per download. */
 const BLOCK = 30;
 
@@ -30,7 +33,7 @@ function random(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
   };
 }
-const next = random(20270102);
+const next = random(process.env.ROUTER_SET === 'final' ? 20270103 : 20270102);
 function shuffle<T>(items: T[]): T[] {
   for (let i = items.length - 1; i > 0; i--) {
     const j = Math.floor(next() * (i + 1));
@@ -121,6 +124,8 @@ async function getJson(url: string): Promise<any> {
 
 async function downloadPrompts() {
   const all: Prompt[] = [];
+  const seen = new Set(FINAL ? readLines<Prompt>('prompts.jsonl').map((p) => p.text) : []);
+  if (FINAL && seen.size === 0) throw new Error('Download the first set before the final one');
   for (const source of SOURCES) {
     const query = new URLSearchParams({ dataset: source.dataset, config: source.config, split: source.split });
     const rows = (offset: number, length: number) =>
@@ -132,7 +137,7 @@ async function downloadPrompts() {
     for (const offset of blocks) {
       for (const { row } of (await rows(offset, BLOCK)).rows) {
         const prompt = source.read(row);
-        if (prompt && prompt.text.length < 4000) pool.push(prompt);
+        if (prompt && prompt.text.length < 4000 && !seen.has(prompt.text)) pool.push(prompt);
       }
     }
     const unique = [...new Map(pool.map((p) => [p.text, p])).values()];
@@ -141,11 +146,11 @@ async function downloadPrompts() {
     // The same share of every kind is hidden.
     const learn = Math.round(source.count * LEARN_SHARE);
     picked.forEach((p, i) =>
-      all.push({ id: `${source.name}-${i}`, source: source.name, kind: source.kind, hidden: i >= learn, ...p }),
+      all.push({ id: `${SET}${source.name}-${i}`, source: source.name, kind: source.kind, hidden: FINAL || i >= learn, ...p }),
     );
     console.log(`${source.name}: ${picked.length} of ${total}`);
   }
-  writeFileSync(file('prompts.jsonl'), shuffle(all).map((p) => JSON.stringify(p)).join('\n') + '\n');
+  writeFileSync(file(`${SET}prompts.jsonl`), shuffle(all).map((p) => JSON.stringify(p)).join('\n') + '\n');
   console.log(`${all.length} prompts, ${all.filter((p) => p.hidden).length} hidden`);
 }
 
@@ -156,10 +161,10 @@ async function ollama(path: string, body: object): Promise<any> {
   return json;
 }
 
-const answersFile = (model: string) => `answers-${model.replaceAll(/[^\w.]/g, '-')}.jsonl`;
+const answersFile = (model: string) => `${SET}answers-${model.replaceAll(/[^\w.]/g, '-')}.jsonl`;
 
 function regrade(model: string) {
-  const prompts = new Map(readLines<Prompt>('prompts.jsonl').map((p) => [p.id, p]));
+  const prompts = new Map(readLines<Prompt>(`${SET}prompts.jsonl`).map((p) => [p.id, p]));
   const answers = readLines<Answer>(answersFile(model));
   const marked = answers.map((a) => ({ ...a, correct: isCorrect(prompts.get(a.id)!, a.text) }));
   writeFileSync(file(answersFile(model)), marked.map((a) => JSON.stringify(a)).join('\n') + '\n');
@@ -169,7 +174,7 @@ function regrade(model: string) {
 async function runModel(model: string) {
   const name = answersFile(model);
   const done = new Set(readLines<Answer>(name).map((a) => a.id));
-  const prompts = readLines<Prompt>('prompts.jsonl').filter((p) => !done.has(p.id));
+  const prompts = readLines<Prompt>(`${SET}prompts.jsonl`).filter((p) => !done.has(p.id));
   console.log(`${model}: ${done.size} done, ${prompts.length} to go`);
   let right = 0;
   for (const [i, prompt] of prompts.entries()) {

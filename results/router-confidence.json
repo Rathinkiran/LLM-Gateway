@@ -1,0 +1,84 @@
+{
+  "scenario": "router-confidence",
+  "finishedAt": "2027-01-02T08:53:08.240Z",
+  "settings": {
+    "small": "qwen3.5:4b",
+    "large": "qwen3.5:9b",
+    "minLogprob": -0.21624408662319183,
+    "learnedFrom": 400
+  },
+  "questions": 600,
+  "needLarge": 50,
+  "strategies": {
+    "alwaysSmall": {
+      "correctPercent": 80.2,
+      "largeModelPercent": 0,
+      "estimatedSeconds": 3.48
+    },
+    "alwaysLarge": {
+      "correctPercent": 85,
+      "largeModelPercent": 100,
+      "estimatedSeconds": 5.92
+    },
+    "keywordRules": {
+      "correctPercent": 80.5,
+      "largeModelPercent": 18.3,
+      "estimatedSeconds": 4.5
+    },
+    "firstToken": {
+      "correctPercent": 84,
+      "largeModelPercent": 39.3,
+      "estimatedSeconds": 5.21
+    }
+  },
+  "points95": {
+    "firstTokenOverRandom": "1.9 (0.5 to 3.4)",
+    "firstTokenMinusRules": "3.5 (1.3 to 5.7)",
+    "firstTokenMinusLarge": "-1 (-2.7 to 0.7)",
+    "rulesOverRandom": "-0.6 (-1.8 to 0.7)"
+  },
+  "bySource": {
+    "extraction": {
+      "questions": 80,
+      "small": 82.5,
+      "large": 85,
+      "firstToken": 86.3,
+      "sentToLarge": 35
+    },
+    "science": {
+      "questions": 90,
+      "small": 97.8,
+      "large": 98.9,
+      "firstToken": 100,
+      "sentToLarge": 11.1
+    },
+    "news": {
+      "questions": 80,
+      "small": 86.3,
+      "large": 85,
+      "firstToken": 83.8,
+      "sentToLarge": 12.5
+    },
+    "knowledge": {
+      "questions": 130,
+      "small": 64.6,
+      "large": 80,
+      "firstToken": 78.5,
+      "sentToLarge": 56.2
+    },
+    "maths": {
+      "questions": 120,
+      "small": 87.5,
+      "large": 94.2,
+      "firstToken": 88.3,
+      "sentToLarge": 57.5
+    },
+    "code": {
+      "questions": 100,
+      "small": 69,
+      "large": 68,
+      "firstToken": 70,
+      "sentToLarge": 46
+    }
+  }
+}
