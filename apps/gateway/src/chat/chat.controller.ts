@@ -65,7 +65,8 @@ const headersFor = (by: AnsweredBy) => ({
 });
 
 const cacheOptions = ({ headers }: AppRequest): CacheOptions => ({
-  wanted: headers['x-gateway-cache'] === 'true',
+  wanted: headers['x-gateway-cache'] === 'true' || headers['x-gateway-cache'] === 'similar',
+  similar: headers['x-gateway-cache'] === 'similar',
   noStore: /\bno-store\b/i.test(headers['cache-control'] ?? ''),
 });
 

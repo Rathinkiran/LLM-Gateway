@@ -1,0 +1,30 @@
+{
+  "scenario": "similar-questions",
+  "half": "tune",
+  "finishedAt": "2027-01-02T12:52:20.384Z",
+  "pairs": 1000,
+  "labelledSame": 363,
+  "embeddingOnly": {
+    "matches": 459,
+    "labelledDifferent": 150
+  },
+  "embeddingOnly096": {
+    "matches": 153,
+    "labelledDifferent": 20
+  },
+  "withModelCheck": {
+    "matches": 99,
+    "labelledDifferent": 5
+  },
+  "checkMs": {
+    "p50": 1011,
+    "p95": 1483
+  },
+  "wrongRows": [
+    5062,
+    43082,
+    81075,
+    157087,
+    309035
+  ]
+}

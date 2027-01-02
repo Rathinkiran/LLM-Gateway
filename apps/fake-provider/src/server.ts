@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -29,6 +29,8 @@ export interface Behaviour {
   dropAfterChunks: number;
   /** Streaming only: how sure the model is of its first word, if the request asks for logprobs. null leaves it out. */
   firstLogprob: number | null;
+  /** What it says when only one token is asked for, such as "Yes". Empty gives the normal reply, cut off. */
+  oneTokenReply: string;
 }
 
 const HEALTHY: Behaviour = {
@@ -46,6 +48,7 @@ const HEALTHY: Behaviour = {
   chunkDelayMs: 0,
   dropAfterChunks: 0,
   firstLogprob: 0,
+  oneTokenReply: '',
 };
 
 const rate = { type: 'number', minimum: 0, maximum: 1 };
@@ -68,6 +71,7 @@ const controlSchema = {
       chunkDelayMs: { type: 'integer', minimum: 0 },
       dropAfterChunks: { type: 'integer', minimum: 0 },
       firstLogprob: { type: ['number', 'null'], maximum: 0 },
+      oneTokenReply: { type: 'string', maxLength: 4 },
     },
   },
 };
@@ -189,6 +193,7 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     if (wantedTokens > 0) content = 'abc '.repeat(wantedTokens);
 
     const maxTokens = req.body.max_tokens ?? Infinity;
+    if (maxTokens === 1 && behaviour.oneTokenReply) content = behaviour.oneTokenReply;
     const cutOff = countTokens(content) > maxTokens;
     if (cutOff) content = content.slice(0, maxTokens * 4);
 
@@ -245,6 +250,20 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     sendDelta({}, finishReason);
     if (usage && req.body.stream_options?.include_usage) send({ choices: [], usage });
     reply.raw.end('data: [DONE]\n\n');
+  });
+
+  /** Counts words, so questions with mostly the same words get similar vectors. */
+  app.post<{ Body: { input: string } }>('/v1/embeddings', async (req, reply) => {
+    if (behaviour.down) {
+      reply.hijack();
+      req.raw.socket.destroy();
+      return;
+    }
+    const embedding = new Array<number>(256).fill(0);
+    for (const word of req.body.input.toLowerCase().match(/\w+/g) ?? []) {
+      embedding[createHash('sha256').update(word).digest()[0]]++;
+    }
+    return { object: 'list', data: [{ object: 'embedding', index: 0, embedding }] };
   });
 
   return app;

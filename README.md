@@ -203,8 +203,35 @@ An identical request from the same app gets the saved answer for one hour, at no
 
 - Used when `temperature` is 0, or with the header `x-gateway-cache: true`.
 - Not used with `Cache-Control: no-store`, or if the app was created with `"cache_enabled": false`.
-- `x-gateway-cache` in the reply is `hit`, `miss` or `skip`.
+- `x-gateway-cache` in the reply is `hit`, `similar`, `miss` or `skip`.
 - Errors, invalid JSON and unfinished streams are never saved.
+
+### Similar questions
+
+With the header `x-gateway-cache: similar`, an app also accepts the saved answer to a question that asks the same in other words. **It is off unless an app asks for it, because it can be wrong.**
+
+1. An embedding model finds the most similar earlier question of the same app, with the same model, system prompt and settings.
+2. If it is at least 0.9 alike, the small model is asked for one word: does one answer fit both questions? Similarity alone is not enough, because "from Paris to Rome" and "from Rome to Paris" look almost the same.
+3. After a Yes, the saved answer is used, and the reply says `x-gateway-cache: similar`. The app pays only for the check.
+
+| 1,000 question pairs not used to choose the rules | Reused | Labelled as different questions |
+| --- | --- | --- |
+| Similarity of 0.9 alone | 475 | 170 (36%) |
+| Similarity of 0.96 alone | 164 | 38 (23%) |
+| **With the small model's check** | 95 | 12 (12.6%) |
+
+**This missed the goal of at most 10%, which was set before the test.** People labelled the pairs, and some labels can be argued about. Use it for FAQ-style questions, not where a wrong answer does harm. The check is also careful: it found 83 of the 368 pairs labelled as the same. These are labelled pairs from Quora, not real traffic. Result: [similar-questions-hidden.json](results/similar-questions-hidden.json).
+
+- Only for one plain-text question of up to 300 characters, without tools or JSON.
+- The last 100 questions per group are kept for at most one hour.
+- If the embedding model or the check is slow or down, the question is answered as usual.
+
+It needs an embedding model. Run it in a second Ollama, so that it does not push the chat model out of memory. Then set `EMBEDDING_URL=http://127.0.0.1:11435` in `.env`. The one-command start has this already, for the playground's real models.
+
+```bash
+ollama pull nomic-embed-text
+OLLAMA_HOST=127.0.0.1:11435 ollama serve
+```
 
 ## JSON answers
 
@@ -269,7 +296,7 @@ The dashboard during `demo/outage.ts`. Only `fake-a` is given a 100 ms delay the
 pnpm monitoring:up    # Prometheus and Grafana, both only on this computer
 ```
 
-Both ways of running the gateway work with it. Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens and cost. Cache hits have their own `cache` line, so they do not make a model look faster. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
+Both ways of running the gateway work with it. Open http://127.0.0.1:3001 for the dashboard: traffic, P95 latency, errors, fallbacks, cache hits, tokens, cost per hour and average cost per request. Cache hits have their own `cache` line, so they do not make a model look faster. Metrics are served on `METRICS_PORT`, apart from the API, so exposing the API does not expose them. `pnpm monitoring:down` stops both.
 
 ## Admin endpoints
 
@@ -327,6 +354,7 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 | `failNext` | The next N calls return 500 | 200 after a retry, if N is 1 |
 | `chunkDelayMs` | Pause between streamed words | 200 |
 | `dropAfterChunks` | Drops the stream after N words | 200, then an error in the stream |
+| `oneTokenReply` | What it says when `max_tokens` is 1, such as `Yes` | 200 |
 | `firstLogprob` | How sure the model is of its first word, from 0 (certain) down. `null` leaves it out | 200 |
 
 `GET /control` shows the current settings and how many calls arrived, and the most handled at once.
@@ -339,15 +367,15 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 `reliability.spec.ts` covers retries, fallback, streaming, cancellation and outages.
 
-`answers.spec.ts` covers the cache, both ways of choosing a model, JSON checks, load balancing and metrics.
+`answers.spec.ts` covers the cache, similar questions, both ways of choosing a model, JSON checks, load balancing and metrics.
 
 On every push, GitHub builds the project, checks the types, runs these tests, and tries the one-command start ([checks.yml](.github/workflows/checks.yml)).
 
-There are 155 tests: 143 for the gateway and 12 for the fake provider. The load tests are separate (`pnpm load`), and so are the routing experiments in [apps/gateway/router-eval/](apps/gateway/router-eval/).
+There are 167 tests: 155 for the gateway and 12 for the fake provider. The load tests are separate (`pnpm load`), and so are the routing experiments in [apps/gateway/router-eval/](apps/gateway/router-eval/).
 
 ## Notes
 
-- Prompt text is never stored, only its SHA-256 hash and token count. Cached answers are stored in Redis, and on its disk, for one hour.
+- Prompt text is not stored, only its SHA-256 hash and token count. The one exception is `x-gateway-cache: similar`, which keeps the question's text in Redis, and on its disk, for up to one hour. Cached answers are stored in Redis, and on its disk, for one hour.
 - Model prices are placeholders. Set real reference prices in the `models` table before quoting any savings.
 - Requests from a known app are saved even if they are refused, except a body that is not JSON at all or is over 1 MB. Requests with a wrong key are only counted, so strangers cannot fill the database.
 - JSON Schemas come from apps, and a slow `pattern` in one could hold up the gateway. Give keys only to apps you trust.

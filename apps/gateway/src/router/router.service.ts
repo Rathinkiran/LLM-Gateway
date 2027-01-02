@@ -21,6 +21,11 @@ export class RouterService {
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
+  /** The model that decides if two questions are the same, if it can be used. */
+  async checker(): Promise<ModelEntity | undefined> {
+    return (await this.settings.enabledModels()).find((model) => model.name === this.config.defaultModel);
+  }
+
   /** An app that names a model gets that model or an error, never a different model. */
   async route(req: ChatRequest): Promise<Route> {
     const enabled = await this.settings.enabledModels();

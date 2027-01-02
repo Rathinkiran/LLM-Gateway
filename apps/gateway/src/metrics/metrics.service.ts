@@ -17,7 +17,7 @@ export interface RequestMetrics {
   /** The model that answered. */
   model?: string;
   status: 'success' | 'error' | 'refused' | 'cancelled';
-  cache: 'hit' | 'miss' | 'skip';
+  cache: 'hit' | 'similar' | 'miss' | 'skip';
   seconds: number;
   firstTokenSeconds?: number;
   costUsd: number;
@@ -78,7 +78,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
   request(r: RequestMetrics): void {
     // Hits get their own line. Counted as the model, they would make it look much faster than it is.
-    const model = r.cache === 'hit' ? 'cache' : (r.model ?? 'none');
+    const model = r.cache === 'hit' || r.cache === 'similar' ? 'cache' : (r.model ?? 'none');
     this.duration.observe({ model, status: r.status }, r.seconds);
     if (r.firstTokenSeconds !== undefined) this.firstToken.observe({ model }, r.firstTokenSeconds);
     this.cost.inc({ app: r.app }, r.costUsd);

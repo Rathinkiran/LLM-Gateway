@@ -159,6 +159,15 @@ The main code is `chat/chat.service.ts`. Follow it in this order: `answer` -> `c
 - **Single-flight:** when identical requests arrive together, the first one asks the model and the others wait. Its lock lasts 3 seconds and is renewed every second. If that request leaves or its gateway crashes, a waiting one takes over.
 - Waiting requests on one gateway share a single check, so 500 of them do not send 500 commands each time.
 
+**Similar questions** (`x-gateway-cache: similar`, off by default, needs `EMBEDDING_URL`). The code is `cache/similar.service.ts`, and `cachedOrNew` and `sameQuestion` in `chat.service.ts`.
+
+- It runs after the exact lookup misses, and only for the one request that leads, so identical requests share one check.
+- The embedding model finds the closest earlier question in the same group (app, model, system prompt and settings). From 0.9 up, `DEFAULT_MODEL` is asked for one word, Yes or No.
+- The check is a normal model call: it takes a slot, uses the breaker and is charged to the app. It gets 2 seconds.
+- These requests have their own cache keys, so an app that asked only for exact matches never gets a similar answer.
+- A question answered this way is not added to the list. Otherwise answers could drift: A fits B, B fits C, but A does not fit C.
+- **Result on 1,000 unused pairs: 12 of 95 reused answers were labelled as different questions (12.6%, range 7 to 21%). The goal was 10%, so it missed.** Similarity alone got 36%. Those pairs are used up: test any new rule on other rows (`router-eval/similar-questions.ts`).
+
 ### Smart routing
 
 Only for `"model": "auto"`. A named model is used exactly as asked, or the app gets an error.
@@ -284,7 +293,7 @@ Served on `http://127.0.0.1:9464/metrics`. Labels never hold a request ID or tex
 
 Cache hits use the label `cache` and not the model's name, or they would make the model look faster than it is.
 
-The Grafana dashboard has 10 charts: requests per second, P95 latency, error rate, P95 time to first token, fallbacks, paused servers, waiting requests, cache hit rate, tokens and cost.
+The Grafana dashboard has 11 charts: requests per second, P95 latency, error rate, P95 time to first token, fallbacks, paused servers, waiting requests, cache hit rate, tokens, cost per hour and average cost per request. The last one counts saved answers and refused requests too.
 
 ### Fake provider
 
@@ -300,6 +309,7 @@ Two fake models, `fake-a` (port 4001, small, no tools) and `fake-b` (port 4002, 
 | `omitUsage` | Leaves out the token counts |
 | `chunkDelayMs`, `dropAfterChunks` | Slow or broken streams |
 | `firstLogprob` | How sure the model is of its first word |
+| `oneTokenReply` | What it says when `max_tokens` is 1 |
 
 ## 6. Data: PostgreSQL and Redis
 
@@ -336,6 +346,7 @@ All have a context limit of 8,192 tokens. **The prices are placeholders.** Use r
 | `budget:{app}:YYYY-MM` | Spent plus reserved, in billionths of a dollar | 40 days |
 | `reservation:{app}:<call>` | What one call reserved | Until settled, at most 1 day |
 | `cache:{hash}` | Saved answer | 1 hour |
+| `cache:similar:{group}` | Text and embedding of up to 100 questions, only with `x-gateway-cache: similar` | 1 hour after the first one |
 | `flight:{hash}` | Single-flight lock | 3 seconds, renewed |
 | `breaker:{server}` | State and recent results | 10 minutes idle |
 | `slots:{server}:active`, `queue`, `leases`, `counter` | Slots and queue | Entries expire by themselves |
@@ -359,7 +370,7 @@ A server's ID is the model's ID plus a short hash of its URL.
 | `PATCH /admin/models/:id` | Admin | `{"enabled": false}` turns a model off |
 | `GET /admin/usage?days=30` | Admin | Requests, errors, cache hits, tokens and cost by day, app and model |
 
-**Reply headers:** `x-gateway-model`, `x-gateway-fallback` (`true` if it was not the first choice), `x-gateway-cache` (`hit`, `miss` or `skip`), `x-gateway-reason` (why this model, as in `requests.route_reason`), `x-request-id`.
+**Reply headers:** `x-gateway-model`, `x-gateway-fallback` (`true` if it was not the first choice), `x-gateway-cache` (`hit`, `similar`, `miss` or `skip`), `x-gateway-reason` (why this model, as in `requests.route_reason`), `x-request-id`.
 
 **Errors** use the OpenAI shape. The main codes are:
 
@@ -602,7 +613,7 @@ Press Ctrl+C in the gateway, fake provider and Ollama terminals. Then run `pnpm 
 ### Automatic tests
 
 ```bash
-pnpm test                                    # builds, then runs all 155 tests; needs PostgreSQL and Redis
+pnpm test                                    # builds, then runs all 167 tests; needs PostgreSQL and Redis
 cd apps/gateway && pnpm exec tsc --noEmit    # type check, including the load tests
 ```
 
@@ -610,13 +621,13 @@ cd apps/gateway && pnpm exec tsc --noEmit    # type check, including the load te
 | --- | --- |
 | `gateway.spec.ts` | Basic requests, keys, admin, limits, costs |
 | `reliability.spec.ts` | Retries, fallback, breaker, streaming, outages |
-| `answers.spec.ts` | Cache, keyword rules, first-word check, JSON checks, load balancing, metrics |
+| `answers.spec.ts` | Cache, similar questions, keyword rules, first-word check, JSON checks, load balancing, metrics |
 | `multi-gateway.spec.ts` | 3 real gateway processes racing for the same limits, budget, slots, breaker and cache |
 | `fake-provider/test/server.spec.ts` | The fake models |
 
 Tests use temporary databases and clean up afterwards.
 
-143 are for the gateway and 12 for the fake provider. The first-word tests cover: sure and unsure answers, streamed and not; the charge for a stopped call; the large model failing afterwards; the small model failing first; a missing score; saved answers; and every kind of request that must skip the check.
+155 are for the gateway and 12 for the fake provider. The first-word tests cover: sure and unsure answers, streamed and not; the charge for a stopped call; the large model failing afterwards; the small model failing first; a missing score; saved answers; and every kind of request that must skip the check.
 
 ### Try the first-word check
 
@@ -794,7 +805,7 @@ Each needs new hidden questions. Both sets so far are used up.
 - The first-word check is proven only for `qwen3.5:4b` with `qwen3.5:9b`, short English questions and thinking off. Another small model needs its own cut-off.
 - With `local-4b` and `local-9b` on a 16 GB Mac, the first-word check costs time, because the models take turns in memory.
 - An unsure request waits for two models: the first word of the small one, then the whole answer of the large one.
-- Cached answers are stored in Redis, and on its disk, for an hour.
+- Cached answers are stored in Redis, and on its disk, for an hour. With `x-gateway-cache: similar`, so is the text of the question.
 - JSON Schemas come from apps, and a slow `pattern` could hold up the gateway. Give keys only to trusted apps.
 - If a gateway crashes during a call, that reservation stays charged. This wastes a little budget but never overspends it.
 - If a gateway crashes during a Redis outage, Redis never learns what it spent. PostgreSQL still has it.

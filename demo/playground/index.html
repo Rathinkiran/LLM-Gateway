@@ -77,7 +77,7 @@ td:nth-child(2){white-space:nowrap;font-weight:600}td:last-child{white-space:now
       <button class="go" id="ask">Ask</button>
       <button type="button" id="stop" hidden>Stop</button>
       <label for="model">Model <select id="model"></select></label>
-      <label for="cache"><input type="checkbox" id="cache">Use saved answers</label>
+      <label for="cache">Saved answers <select id="cache"><option value="">Off</option><option value="true">Same question</option><option value="similar">Similar question</option></select></label>
     </div>
     <p class="soft" style="margin-top:20px">Try one of these</p>
     <div class="row" id="tries" style="margin-top:6px"></div>
@@ -113,6 +113,7 @@ const isDown = (model) => down[model] === true;
 
 /** Turns the gateway's short reason into plain sentences. */
 function explain({ model, reason, cache }) {
+  if (cache === 'similar') return `A similar question was asked before. ${SETS[set].models[0]} agreed that the same answer fits, so the saved answer was used.`;
   if (cache === 'hit') return 'The same question was asked before, so the saved answer was used. No model was called.';
   const [small] = SETS[set].models;
   const [first, ...rest] = reason.split('; ');
@@ -135,7 +136,7 @@ function explain({ model, reason, cache }) {
 
 /** The models the question visited, in order. */
 function visited({ model, reason, cache }) {
-  if (cache === 'hit') return [];
+  if (cache === 'hit' || cache === 'similar') return [];
   const names = [];
   if (/so large model/.test(reason)) names.push(SETS[set].models[0]);
   for (const [, name] of reason.matchAll(/(\S+) failed: /g)) if (!names.includes(name)) names.push(name);
@@ -167,7 +168,7 @@ function draw() {
   const last = went?.stops.at(-1);
   s += stop(x.start, mid, 'var(--ink)') + stop(x.gate, mid, 'var(--ink)', 15) + stop(x.end, mid, went?.done && last ? colour[last] : 'var(--ink)');
   const text = (cx, cy, t, sub, side = 'middle') => `<g style="text-anchor:${side}"><text x="${cx}" y="${cy}">${esc(t)}</text>${sub ? `<text class="sub" x="${cx}" y="${cy + 18}">${esc(sub)}</text>` : ''}</g>`;
-  s += text(x.start, mid - 24, 'You') + text(x.gate + 8, mid + 40, 'Gateway', went?.cache === 'hit' ? 'saved answer' : '', 'end') + text(x.end - 12, mid + 36, 'Answer', '', 'start');
+  s += text(x.start, mid - 24, 'You') + text(x.gate + 8, mid + 40, 'Gateway', ['hit', 'similar'].includes(went?.cache) ? 'saved answer' : '', 'end') + text(x.end - 12, mid + 36, 'Answer', '', 'start');
   for (const m of [small, large]) {
     s += stop(x.model, y[m], isDown(m) ? 'var(--off)' : colour[m], 13);
     if (isDown(m)) s += `<path d="M${x.model - 6} ${y[m] - 6}l12 12m0 -12l-12 12" stroke="var(--ink)" style="stroke-width:4"/>`;
@@ -184,6 +185,10 @@ function controls() {
   if (models.includes(kept)) $('model').value = kept;
   $('tries').innerHTML = tries.map((t, i) => `<button type="button" data-try="${i}">${esc(t)}</button>`).join('');
   $('switches').hidden = set !== 'fake';
+  // Fake models cannot compare questions.
+  const similar = $('cache').options[2];
+  similar.disabled = set === 'fake';
+  if (similar.disabled && similar.selected) $('cache').value = 'true';
   $('downs').innerHTML = models.map((m) => `<button type="button" data-model="${m}">${isDown(m) ? 'Switch on' : 'Switch off'} ${m}</button>`).join('');
   let note = '';
   if (!status) note = 'The playground server cannot be reached. Start it with <code>docker compose up --build --detach --wait playground</code>';
@@ -236,13 +241,13 @@ async function ask() {
     const res = await fetch('/api/ask', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ set, model: $('model').value, prompt, cache: $('cache').checked }),
+      body: JSON.stringify({ set, model: $('model').value, prompt, cache: $('cache').value }),
       signal: mine.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `Error ${res.status}`);
     const by = { model: res.headers.get('x-gateway-model'), reason: res.headers.get('x-gateway-reason') ?? '', cache: res.headers.get('x-gateway-cache') };
     path = { set, stops: visited(by), done: true, cache: by.cache, reason: by.reason };
-    row.model = by.cache === 'hit' ? 'Saved answer' : by.model;
+    row.model = by.cache === 'hit' || by.cache === 'similar' ? 'Saved answer' : by.model;
     row.why = $('why').textContent = explain(by);
     draw();
     await events(res.body, (data) => {

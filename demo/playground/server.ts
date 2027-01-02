@@ -70,7 +70,7 @@ async function ask(req: IncomingMessage, res: ServerResponse): Promise<void> {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await key}`,
-        ...(cache === true ? { 'x-gateway-cache': 'true' } : { 'cache-control': 'no-store' }),
+        ...(cache === 'true' || cache === 'similar' ? { 'x-gateway-cache': cache } : { 'cache-control': 'no-store' }),
       },
       body: JSON.stringify({
         model,

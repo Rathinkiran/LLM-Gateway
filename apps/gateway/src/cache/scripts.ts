@@ -31,3 +31,17 @@ export const PEEK = `
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 0 then return 'ready' end
 return 'wait'
 `;
+
+/** KEYS: list of earlier questions */
+export const LIST = `return redis.call('LRANGE', KEYS[1], 0, -1)`;
+
+/**
+ * Adds a question. The expiry is set only by the first one, so no question is kept longer than that, and none
+ * outlives its answer for long. KEYS: list. ARGV: entry, most entries, seconds to keep
+ */
+export const REMEMBER = `
+redis.call('LPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], 0, ARGV[2] - 1)
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+return 1
+`;

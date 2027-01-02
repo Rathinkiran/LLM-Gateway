@@ -4,6 +4,7 @@ import { AdminController } from './admin/admin.controller.js';
 import { AdmissionService } from './admission/admission.service.js';
 import { BalancerService } from './balancing/balancer.service.js';
 import { CacheService } from './cache/cache.service.js';
+import { SimilarService } from './cache/similar.service.js';
 import { ChatController } from './chat/chat.controller.js';
 import { ChatService } from './chat/chat.service.js';
 import { ModelsController } from './chat/models.controller.js';
@@ -39,6 +40,7 @@ export class AppModule {
         BreakerService,
         BalancerService,
         CacheService,
+        SimilarService,
         MetricsService,
         ProviderFactory,
         UsageService,

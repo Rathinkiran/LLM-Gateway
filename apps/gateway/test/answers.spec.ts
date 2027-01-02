@@ -34,7 +34,7 @@ describe('cache, routing and format checks', () => {
   beforeAll(async () => {
     stores = await createTestStores(12);
     for (const name of names) urls[name] = await fakes[name].listen({ port: 0, host: '127.0.0.1' });
-    app = await createApp(testConfig(stores));
+    app = await createApp({ ...testConfig(stores), embeddingUrl: urls['fake-a3'] });
     await app.listen(0, '127.0.0.1');
     url = await app.getUrl();
     main = await newApp({});
@@ -213,6 +213,105 @@ describe('cache, routing and format checks', () => {
     it('is skipped while Redis is down', async () => {
       vi.spyOn(app.get(RedisService), 'run').mockRejectedValue(new Error('Redis is down'));
       for (let i = 0; i < 2; i++) expect(cacheOf(await send({ temperature: 0 }))).toBe('skip');
+      expect(await calls('fake-a')).toBe(2);
+    });
+  });
+
+  describe('similar questions', () => {
+    const first = 'What is the capital city of France today?';
+    const second = 'What is the capital city of France right now today?';
+    const ask = (content: unknown, body: object = {}, options: { key?: string; headers?: object } = {}) =>
+      send({ messages: [{ role: 'user', content }], ...body }, { headers: { 'x-gateway-cache': 'similar' }, ...options });
+    beforeEach(() => control('fake-a', { oneTokenReply: 'Yes' }));
+
+    it('get the earlier answer if the small model agrees, and pay only for that check', async () => {
+      const original = await ask(first);
+      expect(cacheOf(original)).toBe('miss');
+      const similar = await ask(second);
+      expect([cacheOf(similar), reasonOf(similar), modelOf(similar)]).toEqual(['similar', 'similar question', 'fake-a']);
+      expect(await similar.json()).toEqual(await original.json());
+      expect(await calls('fake-a')).toBe(2);
+      const { requests, attempts } = await saved();
+      expect(requests[1]).toMatchObject({ cache_hit: true, status: 'success', input_tokens: 0, output_tokens: 0 });
+      expect(attempts[1]).toMatchObject({ request_id: requests[1].id, status: 'success', output_tokens: 1 });
+      expect(Number(requests[1].estimated_cost)).toBeGreaterThan(0);
+      // Asked again, it needs no check, and still says that the answer was for a similar question.
+      const again = await ask(second);
+      expect([cacheOf(again), await calls('fake-a')]).toEqual(['similar', 2]);
+      expect(cacheOf(await ask(first))).toBe('hit');
+    });
+
+    it('can be streamed', async () => {
+      await ask(first);
+      const res = await ask(second, { stream: true });
+      expect(cacheOf(res)).toBe('similar');
+      expect(streamed(await res.text())).toBe('Fake answer from fake-a');
+    });
+
+    it('get a new answer if the small model says no', async () => {
+      await control('fake-a', { oneTokenReply: 'No' });
+      await ask(first);
+      const res = await ask(second);
+      expect([cacheOf(res), await contentOf(res)]).toEqual(['miss', 'Fake answer from fake-a']);
+      expect(await calls('fake-a')).toBe(3);
+    });
+
+    it('are not checked at all if they look different', async () => {
+      await ask(first);
+      expect(cacheOf(await ask('How do I cook rice?'))).toBe('miss');
+      expect(await calls('fake-a')).toBe(2);
+    });
+
+    it('never cross apps, system prompts or settings', async () => {
+      const other = await newApp({});
+      await ask(first);
+      const system = { messages: [{ role: 'system', content: 'Answer in French.' }, { role: 'user', content: second }] };
+      expect(cacheOf(await ask(second, {}, { key: other.key, headers: { 'x-gateway-cache': 'similar' } }))).toBe('miss');
+      expect(cacheOf(await ask(second, system))).toBe('miss');
+      expect(cacheOf(await ask(second, { max_tokens: 20 }))).toBe('miss');
+      expect(await calls('fake-a')).toBe(4);
+    });
+
+    it('never reach a request that did not ask for them', async () => {
+      await ask(first);
+      expect(cacheOf(await ask(second))).toBe('similar');
+      const exact = { headers: { 'x-gateway-cache': 'true' } };
+      expect(cacheOf(await ask(second, {}, exact))).toBe('miss');
+      expect(cacheOf(await ask(second, {}, exact))).toBe('hit');
+    });
+
+    it.each([
+      ['a conversation', { messages: [{ role: 'user', content: first }, { role: 'assistant', content: 'Paris' }, { role: 'user', content: second }] }],
+      ['a long question', { messages: [{ role: 'user', content: `${second} `.repeat(10) }] }],
+      ['a JSON answer', { messages: [{ role: 'user', content: second }], ...json() }],
+    ])('are not looked up for %s', async (_name, body) => {
+      await ask(first, 'response_format' in body ? json() : {});
+      const before = await calls('fake-a');
+      expect(cacheOf(await ask('', body))).toBe('miss');
+      expect(await calls('fake-a')).toBe(before + 1);
+    });
+
+    it('do not fail a request when the check fails', async () => {
+      await ask(first);
+      await control('fake-a', { down: true });
+      const res = await ask(second);
+      expect([res.status, cacheOf(res), modelOf(res)]).toEqual([200, 'miss', 'fake-b']);
+    });
+
+    it('are forgotten within an hour, with at most 100 kept', async () => {
+      for (let i = 0; i < 102; i++) await ask(`word${i} other${i} third${i}`);
+      const [list] = await stores.redis.keys('cache:similar:*');
+      expect(await stores.redis.llen(list)).toBe(100);
+      expect(await stores.redis.ttl(list)).toBeGreaterThan(0);
+      expect(await stores.redis.ttl(list)).toBeLessThanOrEqual(3600);
+    });
+
+    // Last, because the gateway then leaves the embedding model alone for 10 seconds.
+    it('are skipped while the embedding model is down', async () => {
+      await ask(first);
+      await control('fake-a3', { down: true });
+      const res = await ask(second);
+      expect([res.status, cacheOf(res)]).toEqual([200, 'miss']);
       expect(await calls('fake-a')).toBe(2);
     });
   });

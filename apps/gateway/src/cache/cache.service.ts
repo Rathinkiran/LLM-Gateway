@@ -17,6 +17,8 @@ export interface SavedAnswer {
   modelId: string;
   tier: string;
   response: ChatResponse;
+  /** The answer was given to a similar question, not to this one. */
+  similar?: boolean;
 }
 
 /** Held by the one request that asks the model while identical requests wait. */
@@ -27,8 +29,10 @@ export interface Flight {
 }
 
 export interface CacheOptions {
-  /** The app sent "x-gateway-cache: true". */
+  /** The app sent "x-gateway-cache: true" or "similar". */
   wanted: boolean;
+  /** The app sent "x-gateway-cache: similar", so the answer to a similar question is good enough. */
+  similar: boolean;
   /** The app sent "Cache-Control: no-store". */
   noStore: boolean;
 }
@@ -42,10 +46,13 @@ export class CacheService {
 
   constructor(private readonly redis: RedisService) {}
 
-  /** The cache key, or undefined if this request must not use the cache. The app ID keeps apps apart. */
-  keyFor(app: AppEntity, req: ChatRequest, { wanted, noStore }: CacheOptions): string | undefined {
+  /**
+   * The cache key, or undefined if this request must not use the cache. The app ID keeps apps apart.
+   * Requests that accept similar questions have their own keys, so their answers never reach one that does not.
+   */
+  keyFor(app: AppEntity, req: ChatRequest, { wanted, noStore }: CacheOptions, similar = false): string | undefined {
     if (!app.cacheEnabled || noStore || !(wanted || req.temperature === 0)) return undefined;
-    return createHash('sha256').update(JSON.stringify([app.id, sortKeys(req)])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([app.id, sortKeys(req), ...(similar ? ['similar'] : [])])).digest('hex');
   }
 
   /**
@@ -99,7 +106,7 @@ export class CacheService {
 }
 
 /** The same request with its fields in another order is still the same request. */
-function sortKeys(value: unknown): unknown {
+export function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (typeof value !== 'object' || value === null) return value;
   return Object.entries(value)

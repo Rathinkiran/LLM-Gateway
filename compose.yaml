@@ -99,6 +99,8 @@ services:
       <<: *gateway-settings
       DEFAULT_MODEL: local-4b
       FALLBACK_MODELS: local-9b
+      # A second Ollama, only for the embedding model that finds similar questions. It may be missing.
+      EMBEDDING_URL: http://host.docker.internal:11435
     ports: []
 
   # A page to ask questions and see which model answers: http://127.0.0.1:3002

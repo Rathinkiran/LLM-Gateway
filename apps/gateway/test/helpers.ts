@@ -92,4 +92,6 @@ export const testConfig = (stores: { databaseUrl: string; redisUrl: string }): C
   // Longer than the longest retry delay, or a retry could already be the test call.
   breakerOpenMs: 700,
   outageShare: 0.1,
+  embeddingUrl: '',
+  embeddingModel: 'fake-embed',
 });

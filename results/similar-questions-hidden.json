@@ -1,0 +1,38 @@
+{
+  "scenario": "similar-questions",
+  "half": "hidden",
+  "finishedAt": "2027-01-02T12:40:08.000Z",
+  "note": "Pass mark set before the run: at most 10% labelled different. Missed, with 12.6% (11.7% if the cut-off is the model's score for Yes, as first planned). The Mac also ran the test suite during this run, so checkMs is higher than usual.",
+  "pairs": 1000,
+  "labelledSame": 368,
+  "embeddingOnly": {
+    "matches": 475,
+    "labelledDifferent": 170
+  },
+  "embeddingOnly096": {
+    "matches": 164,
+    "labelledDifferent": 38
+  },
+  "withModelCheck": {
+    "matches": 95,
+    "labelledDifferent": 12
+  },
+  "checkMs": {
+    "p50": 993,
+    "p95": 1353
+  },
+  "wrongRows": [
+    214016,
+    328080,
+    176088,
+    252015,
+    24069,
+    252008,
+    252004,
+    138069,
+    290047,
+    138013,
+    252062,
+    100078
+  ]
+}

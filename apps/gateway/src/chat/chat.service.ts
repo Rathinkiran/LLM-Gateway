@@ -2,7 +2,8 @@ import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { AdmissionService } from '../admission/admission.service.js';
 import { BalancerService } from '../balancing/balancer.service.js';
-import { CacheService, type CacheOptions, type Flight } from '../cache/cache.service.js';
+import { CacheService, type CacheOptions, type Flight, type SavedAnswer } from '../cache/cache.service.js';
+import { SimilarService, type Similar } from '../cache/similar.service.js';
 import { CONFIG, type Config } from '../config.js';
 import type { AppEntity, ModelEntity } from '../db/entities.js';
 import { GatewayError } from '../gateway-error.js';
@@ -22,10 +23,13 @@ import {
 import { BreakerService } from '../reliability/breaker.service.js';
 import { breakerResult, retryDelay, shouldTryNextModel } from '../reliability/retry.js';
 import { RouterService } from '../router/router.service.js';
-import { pause } from '../timing.js';
+import { orAbort, pause } from '../timing.js';
 import { UsageService, type AttemptLog, type RequestLog } from '../usage/usage.service.js';
 import { repairRequest, wasCutOff, type AnswerCheck } from '../validation/json-check.js';
 import type { ParsedRequest } from './parse-chat-request.js';
+
+/** Includes the wait for a slot. A slower check would take away the time that a similar answer saves. */
+const SIMILAR_CHECK_MS = 2000;
 
 const NOTHING: Cost = { tokens: 0, nanoUsd: 0 };
 
@@ -54,8 +58,8 @@ export interface AnsweredBy {
   model: string;
   /** True if this was not the first choice. */
   fallback: boolean;
-  /** "skip" if this request must not use the cache, or Redis is down. */
-  cache: 'hit' | 'miss' | 'skip';
+  /** "similar" if it is the answer to a similar question. "skip" if the cache must not be used, or Redis is down. */
+  cache: 'hit' | 'similar' | 'miss' | 'skip';
   /** Why this model, as saved in requests.route_reason. */
   reason: string;
 }
@@ -89,6 +93,8 @@ interface Run {
   req: ChatRequest;
   check?: AnswerCheck;
   models: ModelEntity[];
+  /** The model that compared this question with an earlier one. */
+  checker?: ModelEntity;
   /** Why the models are in this order. */
   reason: string;
   /** Set until the first model's first word is checked. */
@@ -123,6 +129,7 @@ export class ChatService {
     private readonly balancer: BalancerService,
     private readonly breaker: BreakerService,
     private readonly cache: CacheService,
+    private readonly similar: SimilarService,
     private readonly usage: UsageService,
     private readonly metrics: MetricsService,
     @Inject(CONFIG) private readonly config: Config,
@@ -168,7 +175,8 @@ export class ChatService {
     let failure: unknown;
     try {
       Object.assign(run, await this.router.route(req));
-      answer = await this.cachedOrNew(run, this.cache.keyFor(app, req, cacheOptions));
+      const similar = cacheOptions.similar ? this.similar.for(app, req) : undefined;
+      answer = await this.cachedOrNew(run, this.cache.keyFor(app, req, cacheOptions, !!similar), similar);
       const by = answeredBy(run, answer.model.name);
       if (!run.sink) return { by, response: answer.response };
       if (!answer.sent) await this.sendWhole(run, by, answer.response);
@@ -201,7 +209,7 @@ export class ChatService {
   }
 
   /** Uses a saved answer if there is one. Of several identical requests at once, only one asks a model. */
-  private async cachedOrNew(run: Run, cacheKey: string | undefined): Promise<Answer> {
+  private async cachedOrNew(run: Run, cacheKey: string | undefined, similar?: Similar): Promise<Answer> {
     if (!cacheKey) return this.tryModels(run);
 
     // A saved answer is free, but the request still counts towards the request limit.
@@ -212,24 +220,64 @@ export class ChatService {
     let flight: Flight | undefined;
     try {
       const found = await this.cache.find(cacheKey, run.requestId, run.signal);
-      if (found.saved) {
-        run.cache = 'hit';
-        const { modelId, tier, response } = found.saved;
-        return { model: { id: modelId, name: response.model, tier }, response, sent: false };
-      }
+      if (found.saved) return this.useSaved(run, found.saved);
       flight = found.flight;
       if (flight) run.cache = 'miss';
+      const lookup = flight && similar && (await orAbort(this.similar.find(similar), run.signal));
+      if (lookup?.found && (await this.sameQuestion(run, lookup.found.question, similar!.question))) {
+        // Not remembered as a question of its own, or answers could drift further away with every match.
+        const saved = { ...lookup.found.saved, similar: true };
+        await flight!.store(saved);
+        return this.useSaved(run, saved);
+      }
       const answer = await this.tryModels(run);
       await flight?.store({ modelId: answer.model.id, tier: answer.model.tier, response: answer.response });
+      await lookup?.remember(cacheKey);
       return answer;
     } finally {
       await flight?.end();
     }
   }
 
+  private useSaved(run: Run, { modelId, tier, response, similar }: SavedAnswer): Answer {
+    run.cache = similar ? 'similar' : 'hit';
+    if (similar) run.reason = 'similar question';
+    return { model: { id: modelId, name: response.model, tier }, response, sent: false };
+  }
+
+  /**
+   * Asks the small model if an earlier answer fits this question too. It is a normal call: it takes a slot and is paid
+   * for by the app. If it fails for any reason, the question is answered as usual.
+   */
+  private async sameQuestion(run: Run, earlier: string, question: string): Promise<boolean> {
+    const checker = await this.router.checker();
+    if (!checker) return false;
+    run.checker = checker;
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(new GatewayError(499, 'cancelled', 'Too slow')), SIMILAR_CHECK_MS);
+    const check: Run = {
+      ...run,
+      check: undefined,
+      minFirstLogprob: undefined,
+      sink: undefined,
+      signal: AbortSignal.any([run.signal, late.signal]),
+    };
+    try {
+      const outcome = await this.callModel(check, checker, this.similar.checkRequest(earlier, question));
+      return outcome !== 'unsure' && this.similar.isSame(outcome.response);
+    } catch {
+      run.signal.throwIfAborted();
+      return false;
+    } finally {
+      clearTimeout(timer);
+      // The attempts are in a list that both share.
+      Object.assign(run, { calls: check.calls, spentNano: check.spentNano, localNano: check.localNano });
+    }
+  }
+
   private record(run: Run, createdAt: Date, answer: Answer | undefined, failure: unknown): void {
     const { app, attempts, failures } = run;
-    const hit = run.cache === 'hit';
+    const hit = run.cache === 'hit' || run.cache === 'similar';
     const usage = hit ? undefined : answer?.response.usage;
     const latencyMs = msSince(run.startedAt);
     const saved = this.usage.record(
@@ -256,7 +304,7 @@ export class ChatService {
       void saved.then((ok) => ok && this.localLimits.saved(app.id, run.localNano));
     }
 
-    const nameOf = (id: string) => run.models.find((model) => model.id === id)!.name;
+    const nameOf = (id: string) => [...run.models, run.checker].find((model) => model?.id === id)!.name;
     this.metrics.request({
       app: app.name,
       model: answer?.model.name,

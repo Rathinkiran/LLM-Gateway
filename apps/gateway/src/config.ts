@@ -24,6 +24,9 @@ export interface Config {
   breakerOpenMs: number;
   /** While Redis is down, each gateway allows this share of an app's limits and remaining budget. */
   outageShare: number;
+  /** Server with the embedding model that finds similar questions. Empty turns that off. */
+  embeddingUrl: string;
+  embeddingModel: string;
 }
 
 /** Injection token for Config. */
@@ -68,6 +71,8 @@ export function loadConfig(): Config {
     slotExpiryMarginMs: positiveInt('SLOT_EXPIRY_MARGIN_MS', 30_000),
     breakerOpenMs: positiveInt('BREAKER_OPEN_MS', 20_000),
     outageShare: share('OUTAGE_SHARE', 0.1),
+    embeddingUrl: (process.env.EMBEDDING_URL ?? '').replace(/\/+$/, ''),
+    embeddingModel: process.env.EMBEDDING_MODEL || 'nomic-embed-text',
   };
   if (config.providerTimeoutMs >= config.requestDeadlineMs) {
     throw new Error('PROVIDER_TIMEOUT_MS must be lower than REQUEST_DEADLINE_MS, to leave time for another model');
