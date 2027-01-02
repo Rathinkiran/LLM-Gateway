@@ -10,9 +10,9 @@ One API between apps and AI models. It uses the OpenAI request format, so an app
 
 ## Demo
 
-[![A model is switched off under load, the other one takes over, and the first one recovers](docs/demo.gif)](docs/demo.mp4)
+[![A model is switched off under load, the other one takes over, and the first one recovers](docs/demo.gif)](https://cdn.jsdelivr.net/gh/Rathinkiran/LLM-Gateway@8db1613/docs/demo.mp4)
 
-4 times normal speed. [Watch the full video](docs/demo.mp4) (100 seconds, no sound). One model is off for 25 seconds, and all 3,750 requests still succeed. Then two real local models answer an easy and a hard question.
+4 times normal speed. [Watch the full video](https://cdn.jsdelivr.net/gh/Rathinkiran/LLM-Gateway@8db1613/docs/demo.mp4) (100 seconds, no sound). One model is off for 25 seconds, and all 3,750 requests still succeed. Then two real local models answer an easy and a hard question.
 
 ## How it works
 

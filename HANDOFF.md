@@ -765,7 +765,7 @@ These are not saved as result files.
 - [x] One-command start
 - [x] GitHub checks written. **They only run after a push.** Look at the first run. The tests use short waits (200 to 700 ms), so a slow GitHub computer could make one fail by chance
 - [x] README diagram and dashboard picture
-- [x] Demo video in the README: `docs/demo.mp4`, with `docs/demo.gif` as a preview at 4 times the speed
+- [x] Demo video in the README: `docs/demo.mp4`, with `docs/demo.gif` as a preview at 4 times the speed. GitHub does not play videos from a repository, so the README links to the copy on jsDelivr, fixed to commit `8db1613`. If the video changes, change that link too
 - [ ] GitHub page: description and topics, under the gear next to "About"
 - [ ] Resume: add the repository link
 
