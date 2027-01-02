@@ -6,6 +6,10 @@
   "engines": { "node": ">=24.11" },
   "scripts": {
     "build": "pnpm -r build",
+    "demo:up": "docker compose up --build --detach --wait gateway",
+    "demo:ask": "node --env-file-if-exists=.env demo/ask.ts",
+    "demo:outage": "node --env-file-if-exists=.env demo/outage.ts",
+    "demo:down": "docker compose down",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "monitoring:up": "docker compose -f infra/docker-compose.yml --profile monitoring up -d",

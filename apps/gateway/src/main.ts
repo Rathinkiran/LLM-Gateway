@@ -4,5 +4,5 @@ import { createApp } from './create-app.js';
 
 const config = loadConfig();
 const app = await createApp(config);
-// Local only: put a proxy with HTTPS in front before exposing this.
-await app.listen(config.port, '127.0.0.1');
+// Local only by default: put a proxy with HTTPS in front before exposing this.
+await app.listen(config.port, config.listenHost);

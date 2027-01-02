@@ -66,9 +66,9 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject).listen(this.config.metricsPort, '127.0.0.1', resolve);
+      this.server.once('error', reject).listen(this.config.metricsPort, this.config.listenHost, resolve);
     });
-    this.logger.log(`Metrics on http://127.0.0.1:${(this.server.address() as AddressInfo).port}/metrics`);
+    this.logger.log(`Metrics on http://${this.config.listenHost}:${(this.server.address() as AddressInfo).port}/metrics`);
   }
 
   onModuleDestroy(): void {

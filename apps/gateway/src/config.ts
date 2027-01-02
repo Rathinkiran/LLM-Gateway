@@ -2,6 +2,8 @@ export interface Config {
   databaseUrl: string;
   redisUrl: string;
   adminApiKey: string;
+  /** 127.0.0.1 keeps the gateway on this computer. Inside a container it must be 0.0.0.0. */
+  listenHost: string;
   port: number;
   metricsPort: number;
   /** With fallbackModels, the models "auto" can use. The router puts those of the right size first. */
@@ -50,6 +52,7 @@ export function loadConfig(): Config {
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),
     adminApiKey: required('ADMIN_API_KEY'),
+    listenHost: process.env.LISTEN_HOST || '127.0.0.1',
     port: positiveInt('PORT', 3000),
     metricsPort: positiveInt('METRICS_PORT', 9464),
     defaultModel: process.env.DEFAULT_MODEL ?? 'fake-a',

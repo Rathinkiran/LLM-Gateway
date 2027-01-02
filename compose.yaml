@@ -1,0 +1,100 @@
+# Starts the whole project: docker compose up --build --detach --wait gateway
+# It has its own data, apart from infra/docker-compose.yml, which is for development.
+name: llm-gateway-demo
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while the image sets itself up, it already answers on its local socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U gateway -d gateway"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: { context: ., target: gateway }
+    command: ["node", "dist/db/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://gateway:gateway@postgres:5432/gateway
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # The tables are made for models on 127.0.0.1. Inside Docker they have other addresses.
+  model-addresses:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: gateway
+    command:
+      - psql
+      - --host=postgres
+      - --username=gateway
+      - --set=ON_ERROR_STOP=1
+      - --command=UPDATE models SET base_urls = ARRAY['http://fake-provider:4001'] WHERE name = 'fake-a'
+      - --command=UPDATE models SET base_urls = ARRAY['http://fake-provider:4002'] WHERE name = 'fake-b'
+      - --command=UPDATE models SET base_urls = ARRAY['http://host.docker.internal:11434'] WHERE provider = 'ollama'
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  fake-provider:
+    build: { context: ., target: fake-provider }
+    init: true
+    environment:
+      LISTEN_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:4001:4001"
+      - "127.0.0.1:4002:4002"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4002/control"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    build: { context: ., target: gateway }
+    init: true
+    environment:
+      LISTEN_HOST: 0.0.0.0
+      DATABASE_URL: postgres://gateway:gateway@postgres:5432/gateway
+      REDIS_URL: redis://redis:6379
+      # Only for trying it on your own computer. Set ADMIN_API_KEY for anything else.
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-local-demo-admin-key}
+      # For Ollama on this computer: DEFAULT_MODEL=local-4b FALLBACK_MODELS=local-9b
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-fake-a}
+      FALLBACK_MODELS: ${FALLBACK_MODELS:-fake-b}
+    # Only this computer can reach these ports.
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:9464:9464"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      redis: { condition: service_healthy }
+      fake-provider: { condition: service_healthy }
+      model-addresses: { condition: service_completed_successfully }
+
+volumes:
+  postgres-data:
+  redis-data:

@@ -78,6 +78,7 @@ export const testConfig = (stores: { databaseUrl: string; redisUrl: string }): C
   databaseUrl: stores.databaseUrl,
   redisUrl: stores.redisUrl,
   adminApiKey: ADMIN_KEY,
+  listenHost: '127.0.0.1',
   port: 0,
   metricsPort: 0,
   defaultModel: 'fake-a',
