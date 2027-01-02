@@ -1,13 +1,13 @@
 # Handoff: LLM gateway
 
-Written 1 January 2027. This file is meant to be enough on its own: what the project is, how it works inside, what was done and how, what is left, and how to continue.
+Written 1 January 2027, updated 2 January 2027. This file is meant to be enough on its own: what the project is, how it works inside, what was done and how, what is left, and how to continue.
 
 **Where it stands (updated 2 January 2027)**
 
-- The gateway is built and tested. Left: the one-command start and the demo video. Two optional ideas were dropped (section 3).
+- The gateway is built and tested. Left: the one-command start, automatic checks on GitHub, and the demo video. Two optional ideas were dropped (section 3).
 - The load tests have been run. Results are in `results/` and in the README.
 - Routing by the small model's first word passed its test on 600 new questions, and is in the gateway. The embedding router failed its test and was not added. See [Results](#13-results-so-far).
-- **Next step:** the presentation. See [Step 4](#step-4-presentation).
+- **Next step:** the one-command start. See [Step 4](#step-4-presentation).
 
 **Contents**
 
@@ -480,8 +480,15 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 
 **Git state**
 
-- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. The commit after that adds the check to the gateway and updates this file.
-- **These commits are only on this computer.** GitHub (`Rathinkiran/LLM-Gateway`) ends at `6b7e531`. Push only after the user says yes.
+- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. Later commits only update this file.
+- Everything up to `77a7ce3` is on `main` at GitHub (`Rathinkiran/LLM-Gateway`). Run `git status -sb` to see if anything newer is not pushed yet. Push only after the user says yes.
+
+**State of this Mac when this was written**
+
+- PostgreSQL, Redis, Prometheus and Grafana are running in Docker. The gateway, fake models and Ollama are stopped.
+- The development database has all five migrations, and a few small test apps.
+- Ollama has `qwen3.5:0.8b`, `qwen3.5:4b`, `qwen3.5:9b` and `nomic-embed-text`. The gateway needs only the 4b and 9b. The other two were for experiments that failed.
+- `.env` exists and is filled in. It is not in Git.
 
 ## 11. Problems found and fixed
 
@@ -737,19 +744,18 @@ These are not saved as result files.
 
 Do these in order.
 
-1. **Push to GitHub**, after the user says yes.
-2. **One-command start.** Today it takes 5 commands and 2 terminals. Aim for one `docker compose` command that starts PostgreSQL, Redis, the migration, both fake models and the gateway.
+1. **One-command start** <- start here. Today it takes 5 commands and 2 terminals. Aim for one `docker compose` command that starts PostgreSQL, Redis, the migration, both fake models and the gateway.
    - Write a Dockerfile for the gateway and one for the fake provider. Neither exists yet.
    - Inside Docker, the fake models have other addresses than `127.0.0.1`, so `models.base_urls` must be set for that setup.
    - The gateway and its metrics listen only on `127.0.0.1`. In a container that has to be a setting. Keep the ports open only to this computer.
    - Done when a fresh clone answers a request after that one command.
-3. **Automatic checks on GitHub.** Run the build, type check and all tests on every push, with PostgreSQL and Redis as services.
-4. **README diagram as a picture**, and a screenshot of the Grafana dashboard during an outage test.
-5. **2-minute demo video:**
+2. **Automatic checks on GitHub.** Run the build, type check and all tests on every push, with PostgreSQL and Redis as services.
+3. **README diagram as a picture**, and a screenshot of the Grafana dashboard during an outage test.
+4. **2-minute demo video:**
    - Send traffic and show the dashboard.
    - Switch off `fake-a`, and show that requests still succeed. Switch it on, and show the recovery.
    - Ask an easy and a hard question with the local models, and show which one answered and why.
-6. **Resume and GitHub page:** add the repository link, a short description and topics.
+5. **Resume and GitHub page:** add the repository link, a short description and topics.
 
 ### Ideas to improve the routing
 
@@ -807,6 +813,7 @@ Each needs new hidden questions. Both sets so far are used up.
 - Explain things in simple, short language.
 - Stop only programs started in that chat.
 - Never print or commit `.env`.
-- Never claim a number that no saved test supports.
+- Never claim a number that no saved test supports. In particular, do not say the routing is faster: on this Mac it is slower.
+- Do not tune the routing on either question set again. Both are used up.
 
 **To start, say:** "Read HANDOFF.md and continue from Step 4 in section 14."
