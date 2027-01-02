@@ -1,7 +1,7 @@
 import { buildFakeProvider } from 'fake-provider';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { maxCostOf } from '../src/limits/cost.js';
@@ -10,13 +10,23 @@ import { ADMIN_KEY, clearKeys, createTestStores } from './helpers.js';
 const GATEWAYS = 3;
 const PRICES = { inputPrice: '0.05', outputPrice: '0.20' };
 
+let nextPort = 20_000 + Math.floor(Math.random() * 9_000);
+
+/**
+ * Finds a port for a gateway that starts a moment later. Port 0 is not safe here: the system could give
+ * the same port to another test file first. It never gives out ports in the 20,000s by itself.
+ */
 async function freePort(): Promise<number> {
-  const server = createServer().listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, 'close');
-  return port;
+  for (let i = 0; i < 100; i++) {
+    const port = nextPort++;
+    const server = createServer().listen(port, '127.0.0.1');
+    const free = await once(server, 'listening').then(() => true, () => false);
+    if (!free) continue;
+    server.close();
+    await once(server, 'close');
+    return port;
+  }
+  throw new Error('No free port');
 }
 
 interface Result {
