@@ -1,0 +1,169 @@
+{
+  "scenario": "races",
+  "startedAt": "2027-01-02T04:24:52.159Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "plugged in",
+    "loadAverageBefore": 6.9
+  },
+  "config": {
+    "gateways": 3,
+    "slots": 1000
+  },
+  "rateLimit": [
+    {
+      "limit": 100,
+      "sent": 300,
+      "allowed": 100,
+      "mostAllowed": 100,
+      "outcomes": {
+        "ok": 100,
+        "429 requests_per_min_exceeded": 200
+      },
+      "burstMs": 148.2
+    },
+    {
+      "limit": 100,
+      "sent": 300,
+      "allowed": 100,
+      "mostAllowed": 100,
+      "outcomes": {
+        "ok": 100,
+        "429 requests_per_min_exceeded": 200
+      },
+      "burstMs": 91.7
+    },
+    {
+      "limit": 100,
+      "sent": 300,
+      "allowed": 100,
+      "mostAllowed": 100,
+      "outcomes": {
+        "ok": 100,
+        "429 requests_per_min_exceeded": 200
+      },
+      "burstMs": 74.5
+    },
+    {
+      "limit": 100,
+      "sent": 300,
+      "allowed": 100,
+      "mostAllowed": 100,
+      "outcomes": {
+        "ok": 100,
+        "429 requests_per_min_exceeded": 200
+      },
+      "burstMs": 80.3
+    },
+    {
+      "limit": 100,
+      "sent": 300,
+      "allowed": 100,
+      "mostAllowed": 100,
+      "outcomes": {
+        "ok": 100,
+        "429 requests_per_min_exceeded": 200
+      },
+      "burstMs": 102.5
+    }
+  ],
+  "budget": [
+    {
+      "budgetUsd": 0.01,
+      "sent": 90,
+      "outcomes": {
+        "ok": 12,
+        "429 budget_exceeded": 78
+      },
+      "spentUsd": 0.0096048,
+      "overspentUsd": 0
+    },
+    {
+      "budgetUsd": 0.01,
+      "sent": 90,
+      "outcomes": {
+        "429 budget_exceeded": 78,
+        "ok": 12
+      },
+      "spentUsd": 0.0096048,
+      "overspentUsd": 0
+    },
+    {
+      "budgetUsd": 0.01,
+      "sent": 90,
+      "outcomes": {
+        "ok": 12,
+        "429 budget_exceeded": 78
+      },
+      "spentUsd": 0.0096048,
+      "overspentUsd": 0
+    },
+    {
+      "budgetUsd": 0.01,
+      "sent": 90,
+      "outcomes": {
+        "429 budget_exceeded": 78,
+        "ok": 12
+      },
+      "spentUsd": 0.0096048,
+      "overspentUsd": 0
+    },
+    {
+      "budgetUsd": 0.01,
+      "sent": 90,
+      "outcomes": {
+        "ok": 12,
+        "429 budget_exceeded": 78
+      },
+      "spentUsd": 0.0096048,
+      "overspentUsd": 0
+    }
+  ],
+  "cache": [
+    {
+      "sent": 500,
+      "modelCalls": 1,
+      "hits": 499,
+      "outcomes": {
+        "ok": 500
+      }
+    },
+    {
+      "sent": 500,
+      "modelCalls": 1,
+      "hits": 499,
+      "outcomes": {
+        "ok": 500
+      }
+    },
+    {
+      "sent": 500,
+      "modelCalls": 1,
+      "hits": 499,
+      "outcomes": {
+        "ok": 500
+      }
+    },
+    {
+      "sent": 500,
+      "modelCalls": 1,
+      "hits": 499,
+      "outcomes": {
+        "ok": 500
+      }
+    },
+    {
+      "sent": 500,
+      "modelCalls": 1,
+      "hits": 499,
+      "outcomes": {
+        "ok": 500
+      }
+    }
+  ]
+}

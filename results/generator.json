@@ -1,0 +1,80 @@
+{
+  "scenario": "generator",
+  "startedAt": "2027-01-02T04:19:45.966Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "battery",
+    "loadAverageBefore": 2.2
+  },
+  "config": {
+    "modelDelayMs": 100,
+    "gateways": 0
+  },
+  "steps": [
+    {
+      "rps": 200,
+      "sent": 1000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 1000
+      },
+      "okMs": {
+        "p50": 101.3,
+        "p95": 102.2,
+        "p99": 102.5,
+        "max": 103.2
+      },
+      "generatorLateP95Ms": 1.1
+    },
+    {
+      "rps": 400,
+      "sent": 2000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 2000
+      },
+      "okMs": {
+        "p50": 101.1,
+        "p95": 102.3,
+        "p99": 103.2,
+        "max": 107.9
+      },
+      "generatorLateP95Ms": 1.2
+    },
+    {
+      "rps": 800,
+      "sent": 4000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 4000
+      },
+      "okMs": {
+        "p50": 101.1,
+        "p95": 102.3,
+        "p99": 103.2,
+        "max": 109.3
+      },
+      "generatorLateP95Ms": 1.3
+    },
+    {
+      "rps": 1200,
+      "sent": 6000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 6000
+      },
+      "okMs": {
+        "p50": 101.2,
+        "p95": 102.6,
+        "p99": 107.6,
+        "max": 120.8
+      },
+      "generatorLateP95Ms": 1.4
+    }
+  ]
+}

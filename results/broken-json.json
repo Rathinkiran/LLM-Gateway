@@ -1,0 +1,56 @@
+{
+  "scenario": "broken-json",
+  "startedAt": "2027-01-02T04:24:57.405Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "plugged in",
+    "loadAverageBefore": 7.3
+  },
+  "config": {
+    "gateways": 1,
+    "slots": 1000,
+    "modelDelayMs": 50,
+    "rateBrokenJson": 0.2,
+    "rps": 100
+  },
+  "direct": {
+    "sent": 2000,
+    "successPercent": 100,
+    "outcomes": {
+      "ok": 2000
+    },
+    "okMs": {
+      "p50": 51.2,
+      "p95": 52.4,
+      "p99": 53,
+      "max": 55.9
+    },
+    "generatorLateP95Ms": 1.1,
+    "validAnswers": 1607,
+    "validPercent": 80.35,
+    "brokenAnswersReturned": 393
+  },
+  "gateway": {
+    "sent": 2000,
+    "successPercent": 99.8,
+    "outcomes": {
+      "ok": 1996,
+      "503 all_models_failed": 4
+    },
+    "okMs": {
+      "p50": 58.1,
+      "p95": 115.7,
+      "p99": 190.7,
+      "max": 275.9
+    },
+    "generatorLateP95Ms": 1.1,
+    "validAnswers": 1996,
+    "validPercent": 99.8,
+    "brokenAnswersReturned": 0
+  }
+}

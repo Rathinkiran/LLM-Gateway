@@ -1,0 +1,111 @@
+{
+  "scenario": "ramp",
+  "startedAt": "2027-01-02T04:20:11.159Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "battery",
+    "loadAverageBefore": 2.4
+  },
+  "config": {
+    "gateways": 1,
+    "slots": 1000,
+    "modelDelayMs": 100
+  },
+  "steps": [
+    {
+      "rps": 100,
+      "sent": 500,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 500
+      },
+      "okMs": {
+        "p50": 105.9,
+        "p95": 110.2,
+        "p99": 120.7,
+        "max": 127.2
+      },
+      "generatorLateP95Ms": 1.1
+    },
+    {
+      "rps": 200,
+      "sent": 1000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 1000
+      },
+      "okMs": {
+        "p50": 104,
+        "p95": 105.5,
+        "p99": 106.7,
+        "max": 108.8
+      },
+      "generatorLateP95Ms": 1.1
+    },
+    {
+      "rps": 300,
+      "sent": 1500,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 1500
+      },
+      "okMs": {
+        "p50": 104,
+        "p95": 105.6,
+        "p99": 108.5,
+        "max": 124.4
+      },
+      "generatorLateP95Ms": 1.6
+    },
+    {
+      "rps": 400,
+      "sent": 2000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 2000
+      },
+      "okMs": {
+        "p50": 103.7,
+        "p95": 106.2,
+        "p99": 108.6,
+        "max": 111.4
+      },
+      "generatorLateP95Ms": 1.7
+    },
+    {
+      "rps": 600,
+      "sent": 3000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 3000
+      },
+      "okMs": {
+        "p50": 104.2,
+        "p95": 106.4,
+        "p99": 108.9,
+        "max": 113.8
+      },
+      "generatorLateP95Ms": 1.5
+    },
+    {
+      "rps": 800,
+      "sent": 4000,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 4000
+      },
+      "okMs": {
+        "p50": 105.5,
+        "p95": 113.6,
+        "p99": 168,
+        "max": 189.8
+      },
+      "generatorLateP95Ms": 1.3
+    }
+  ]
+}

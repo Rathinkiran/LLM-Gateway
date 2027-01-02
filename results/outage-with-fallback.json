@@ -1,0 +1,87 @@
+{
+  "scenario": "outage-with-fallback",
+  "startedAt": "2027-01-02T04:22:20.419Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "battery",
+    "loadAverageBefore": 3.3
+  },
+  "config": {
+    "gateways": 1,
+    "slots": 1000,
+    "modelDelayMs": 100,
+    "rps": 400,
+    "fallback": true,
+    "breakerOpenMs": 20000,
+    "seconds": {
+      "healthy": 8,
+      "down": 22,
+      "recovered": 26
+    }
+  },
+  "phases": {
+    "healthy": {
+      "sent": 3201,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 3201
+      },
+      "okMs": {
+        "p50": 103.5,
+        "p95": 105.5,
+        "p99": 108.3,
+        "max": 462.1
+      },
+      "generatorLateP95Ms": 1.5,
+      "answeredBy": {
+        "fake-a": 3179,
+        "fake-b": 22
+      }
+    },
+    "down": {
+      "sent": 8799,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 8799
+      },
+      "okMs": {
+        "p50": 103.9,
+        "p95": 426,
+        "p99": 492.8,
+        "max": 512.8
+      },
+      "generatorLateP95Ms": 1.4,
+      "answeredBy": {
+        "fake-b": 8799
+      }
+    },
+    "recovered": {
+      "sent": 10400,
+      "successPercent": 100,
+      "outcomes": {
+        "ok": 10400
+      },
+      "okMs": {
+        "p50": 103.4,
+        "p95": 108.1,
+        "p99": 139.4,
+        "max": 204.6
+      },
+      "generatorLateP95Ms": 1.4,
+      "answeredBy": {
+        "fake-b": 932,
+        "fake-a": 9468
+      }
+    }
+  },
+  "firstModelBackAfterSeconds": 2.2,
+  "logged": {
+    "expected": 22550,
+    "found": 22550
+  }
+}

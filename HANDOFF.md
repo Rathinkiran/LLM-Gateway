@@ -2,11 +2,12 @@
 
 Written 1 January 2027. This file is meant to be enough on its own: what the project is, how it works inside, what was done and how, what is left, and how to continue.
 
-**Where it stands**
+**Where it stands (updated 2 January 2027)**
 
-- Weeks 1 to 4 are built, tested and pushed to GitHub.
-- Week 5 has started. The load tests are written, but the gateway tests among them have never been run.
-- **Next step:** run the load tests. See [What is left](#14-what-is-left).
+- The gateway is built and tested. Left: the one-command start and the demo video. Two optional ideas were dropped (section 3).
+- The load tests have been run. Results are in `results/` and in the README.
+- The learning router was measured and **not** added, because it did not clearly beat a random choice. See [Results](#13-results-so-far).
+- **Next step:** the presentation. See [Step 4](#step-4-presentation).
 
 **Contents**
 
@@ -36,7 +37,7 @@ A standalone resume project: one API between apps and several AI models. It shou
 
 > Built an LLM gateway in NestJS, Redis and PostgreSQL with smart routing, fallback and per-app budgets. Kept X% of requests successful during a full model outage at Y requests per second, with Z ms added P95 latency.
 
-X, Y and Z must come from saved tests. **None of them has been measured yet.**
+Measured: **X = 100%, Y = 400, Z = 3 ms** (2.8 ms). The models were fake ones, so say "simulated outage".
 
 It runs on one 16 GB Mac with local and fake models, so it needs no paid API. The original 6-week plan is `LLM gateway architecture and build plan.pdf` in the Downloads folder. Everything important from it is repeated here.
 
@@ -183,7 +184,7 @@ Details that matter:
 - Code and words are looked for only in the user's messages. A system prompt repeats in every request and would skew every score.
 - Only the first and last 2,000 characters of long text are scanned, because some patterns get very slow on long repetitive text.
 - **No AI is involved.** It is fast and free, but it does not understand meaning. "Why did the Roman Empire fall?" scores 0, and "What is my phone plan?" scores 2.
-- **The points are guesses and have not been measured.** This is why a learning router is proposed in [section 14](#step-3-learning-router).
+- **The points were measured on 200 hidden questions:** 78% right, against 75.5% for always small and 82% for always large. That is not proven better than a random choice with the same share of large calls.
 - `auto` currently uses only the fake models.
 
 ### Load balancing
@@ -408,9 +409,10 @@ apps/
       redis.ts, timing.ts, gateway-error.ts, openai-error.filter.ts, health.controller.ts
     test/           4 test files and helpers
     load/           load tests
+    router-eval/    compares routing methods on 600 questions. Its data/ folder is not in Git
   fake-provider/    fake models and their tests
 infra/              Docker Compose, Prometheus, Grafana dashboard
-results/            load test results (empty so far)
+results/            load test and routing results
 README.md           user guide
 ```
 
@@ -572,7 +574,35 @@ How they work:
 
 ## 13. Results so far
 
-These came from tests and one-off runs. **They are not saved as result files yet.**
+**Load tests, 2 January 2027** (saved in `results/`, at 400 requests a second unless noted)
+
+| Test | Result |
+| --- | --- |
+| Added delay | 2.5 ms P50, 2.8 ms P95 |
+| First model down for 22 s | 8,799 of 8,799 succeeded. P95 426 ms during the outage |
+| The same without a second model | 0% during the outage |
+| Ramp to 800 a second | 100% succeeded. P95 is flat to 600, then rises to 114 ms |
+| Overload, 5 times capacity | 47.6 of 50 answers a second. Refusals take 3.2 ms P95 |
+| Races on 3 gateways, 5 runs | Limit exact, no overspending, 1 model call for 500 identical requests |
+| 20% broken JSON | 99.8% valid, against 80.4% directly. 0 broken answers returned |
+
+**Routing, 200 hidden questions** (`results/router.json`)
+
+| Method | Right | Sent to the large model |
+| --- | --- | --- |
+| Always small | 75.5% | 0% |
+| Always large | 82.0% | 100% |
+| Keyword rules | 78.0% | 17% |
+| Learning router | 82.0% | 80% |
+
+- The bar, set before scoring the hidden questions: beat both the rules and a random choice with the same share of large calls, with the whole 95% range above zero. The learning router got +1.3 points over random, range -0.2 to 2.9, so it failed.
+- The models agree on 85% of questions, so choosing between them cannot gain much.
+- The hidden questions are now used. Do not tune a router and score it on them again. Collect new ones.
+- Not tried: "try small, check, upgrade if weak", and models that are further apart.
+
+**Earlier one-off runs**
+
+These are not saved as result files.
 
 | Test | Result |
 | --- | --- |
@@ -605,90 +635,16 @@ These came from tests and one-off runs. **They are not saved as result files yet
 ### Checklist
 
 - [x] Weeks 1 to 4
-- [x] Download both local models and time them
-- [x] Write the load tests
-- [ ] **Step 1: run the load tests** <- next
-- [ ] Step 2: save and report the results
-- [ ] Step 3: learning router (proposed, needs an approved plan)
-- [ ] Step 4: presentation
-
-### Step 1: run the load tests
-
-About 6 minutes, plus fixes.
-
-1. Plug in the Mac, and close Chrome and Teams. Run `pnpm monitoring:down` to free memory.
-2. Run `pnpm test`, which also builds.
-3. Run `generator`, then `ramp`.
-4. **Choose Y** well below the rate where `ramp` slows down or fails. The default is 200. Change it with `LOAD_RPS=150 pnpm load overhead`.
-5. Run `overhead` and both outage tests at the same Y. The resume line quotes X, Y and Z together, so they must share one rate.
-6. Run `overload`, `races` and `broken-json`.
-
-The gateway tests have never been run, so expect small problems. Check before trusting a number:
-
-- `generatorLateP95Ms` should be a few milliseconds at most. If it is high, the sender was the bottleneck.
-- In the outage test, `fake-a` should answer in the `healthy` phase, `fake-b` in the `down` phase, and `fake-a` again after recovery.
-- `logged.found` should equal `logged.expected`.
-- `overspentUsd` should be 0, and `modelCalls` should be 1.
-
-### Step 2: save and report the results
-
-- Add a results table to the README, taken from the saved files.
-- Say that the models are fake, everything ran on one Mac, and Y is the tested rate and not the maximum.
-- Update the README's status line, its test section and its list of commands.
-- Commit locally, show the results, and ask before pushing.
-
-### Step 3: learning router
-
-**Proposed, not approved in detail. Show a plan first.**
-
-**Why:** keyword rules are simple and many projects have them. A router that learns from results, with a fair comparison, would stand out.
-
-**The idea in simple words:** think of a junior teacher (small model, cheap) and a senior one (large model, costly). Keep a notebook of old questions and who got each one right. For a new question, find the 10 most similar old ones, see who did well on them, and send it there.
-
-**The parts**
-
-| Part | Job |
-| --- | --- |
-| Embedding model, such as `nomic-embed-text` (about 270 MB, runs in Ollama) | Turns a prompt into numbers that stand for its meaning. It is ready-made and does not write answers |
-| PostgreSQL with `pgvector` | Stores those numbers and the results, and finds the closest ones |
-| The gateway | Compares results and decides. Just math, no extra LLM |
-
-**How we know a prompt is hard:** an embedding shows what a prompt is about, not how hard it is. So hardness is measured by results:
-
-| Small model | Large model | Meaning | Best choice |
-| --- | --- | --- | --- |
-| Right | Right | Easy | Small |
-| Wrong | Right | Hard | Large |
-| Wrong | Wrong | Too hard for both | Small, as paying more does not help |
-| Right | Wrong | Large did worse | Small |
-
-**Steps**
-
-1. **Collect about 500 prompts with known answers**, mostly from public datasets. Mix maths, multiple choice, classification, extraction and code, with easy and hard ones of each. These can be marked automatically. Variety matters more than quantity.
-2. **Hide 100 of them** for the final test. Use the other 400 to learn from.
-3. **Run all of them through both local models** and mark the answers. Roughly 4 hours, so overnight. Use thinking off, answers under about 300 tokens, and a 90-second limit for this job only. Run every `local-4b` prompt first, then every `local-9b` one, to avoid reloading. Use `caffeinate -i`.
-4. **Build the router:** embed the prompt, find the 10 nearest, compare how each model did, and choose. Also use length, code and the current signals as clues.
-5. **If it is unsure**, try the small model, check its answer, and move to the large one if it looks weak.
-6. **Keep the keyword rules** as the backup if the embedding model is down, and as the baseline to beat.
-7. **Compare on the 100 hidden prompts:** always small, always large, keyword rules, learning router, and learning router with step 5. Report quality and estimated cost.
-8. **Check if more data helps** by measuring with 100, 200 and 400 saved prompts, using some of the 400 for checking. This also makes a good chart.
-
-**Be honest about it**
-
-- It may beat the rules by little or not at all. Report that too.
-- The idea is not new: RouteLLM and FrugalGPT are research on the same subject. The strength is building it into a working gateway and measuring it fairly.
-- Results belong to these two models. A new model needs its marks collected again, but the prompts and embeddings can be reused.
-- Learning from live traffic is harder, because there is no answer key. It would need user feedback or an LLM as a judge. Leave it out of the first version.
-- Prompts are not stored today. Only the test prompts would be saved, not users' prompts.
-
-**If time is short**, drop in this order: a per-app "cheapest, balanced or best" setting, then step 5.
+- [x] Step 1: run the load tests
+- [x] Step 2: save and report the results
+- [x] Step 3: learning router: measured, and not added because it did not clear the bar
+- [ ] **Step 4: presentation** <- next
 
 ### Step 4: presentation
 
 - Start the whole project with one command, using the fake models.
 - Finish the README with a diagram, decisions, results and limits.
 - Record a 2-minute demo: send traffic, switch off a model, show it recover.
-- Fill in the resume line with saved numbers.
 
 ### Optional
 
@@ -721,7 +677,7 @@ The gateway tests have never been run, so expect small problems. Check before tr
 | Can one app see another's answer? | No. The app ID is part of the cache key |
 | What if a stream fails halfway? | It ends with an error. Fallback happens only before the first token |
 | Why rules for routing and not an LLM? | Rules are fast, free and easy to explain. An LLM would add cost and delay to every request |
-| How do you know routing works? | **Not measured yet.** Answer this after step 3 |
+| How do you know routing works? | I tested it on 200 hidden questions. The rules got 78%, between always small (75.5%) and always large (82%). An embedding router got 82%, but sent 80% of requests to the large model and did not clearly beat a random choice, so I kept the simple rules |
 | What about many more users? | Gateways hold no important state, so more can be added. The models are the real limit, so extra work is refused early |
 | What was the worst bug? | One JSON Schema could crash the gateway. See section 11 |
 
@@ -729,10 +685,9 @@ The gateway tests have never been run, so expect small problems. Check before tr
 
 - Commits carry **only the user's name**: no Claude co-author line, and no "Generated with Claude Code" line in pull requests. The Git name and email are already set for this repo.
 - Commit locally, show the results, and push only after the user says yes.
-- Show a plan before building the learning router.
 - Explain things in simple, short language.
 - Stop only programs started in that chat.
 - Never print or commit `.env`.
 - Never claim a number that no saved test supports.
 
-**To start, say:** "Read HANDOFF.md and continue from Step 1 in section 14."
+**To start, say:** "Read HANDOFF.md and continue from Step 4 in section 14."

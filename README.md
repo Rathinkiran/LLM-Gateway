@@ -2,7 +2,46 @@
 
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL and API key.
 
-**Status: week 4 of 6.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it looks, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. Load tests, router measurements and the demo are not done yet.
+**Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it looks, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
+
+## Results
+
+Measured on 2 January 2027 on one Apple M4 Mac with 16 GB of memory. Each result file says if it was on battery or plugged in. The gateway, PostgreSQL, Redis, the fake models and the traffic sender all shared that Mac. The models are fake ones that answer after a fixed delay, so these numbers show the gateway and not the speed of an AI model.
+
+| Test | Result |
+| --- | --- |
+| Added delay at 400 requests a second | 2.5 ms (P50) and 2.8 ms (P95), against calling the model directly |
+| First model down for 22 seconds, at 400 requests a second | All 8,799 requests succeeded, through the second model. P95 rose from 106 ms to 426 ms |
+| The same outage without a second model | 0% succeeded during the outage |
+| Highest rate tried on one gateway, 800 a second | 100% succeeded. P95 rose from about 106 ms to 114 ms |
+| 5 times more traffic than the model can take | 47.6 of a possible 50 answers a second. The rest were refused in 3.2 ms (P95) |
+| 300 requests at once with a limit of 100, on 3 gateways | Exactly 100 allowed, in 5 of 5 runs |
+| 90 requests at once with a small budget, on 3 gateways | No overspending, in 5 of 5 runs |
+| 500 identical requests at once, on 3 gateways | 1 model call, in 5 of 5 runs |
+| 20% of model answers are broken JSON | 99.8% valid answers, against 80.4% without the gateway. No broken answer was returned |
+
+400 a second is the rate these tests used, not the highest possible. The full results are in [results/](results/). Repeat any of them with `pnpm load <name>`:
+
+```bash
+pnpm build
+pnpm load ramp    # or generator, overload, races, broken-json
+LOAD_RPS=400 pnpm load overhead    # or outage-with-fallback, outage-without-fallback
+```
+
+### Is the routing any good?
+
+Two local models (`qwen3.5:4b` and `qwen3.5:9b`) answered 600 public questions with known answers: maths, code, science, general knowledge, news labels and text extraction. 400 were for learning, and 200 were hidden until the end. I compared today's keyword rules with a learning router, which finds the 40 most similar known questions (by embedding) and checks which model did better on them.
+
+| On the 200 hidden questions | Right | Sent to the large model | Mean time |
+| --- | --- | --- | --- |
+| Always small | 75.5% | 0% | 3.2 s |
+| Always large | 82.0% | 100% | 5.9 s |
+| Keyword rules (used) | 78.0% | 17% | 4.4 s |
+| Learning router (not used) | 82.0% | 80% | 5.6 s |
+
+**The learning router is not in the gateway.** A random choice with the same share of large calls would do almost as well: the router was 1.3 points better, with a 95% range of -0.2 to 2.9. The keyword rules are not proven better than random either (1.4 points, -1.3 to 4.2), but they need no extra model. The two models agree on 85% of the questions (both right or both wrong), so there is little to gain from choosing between them. A bigger gap between the models could change this.
+
+These results are for these two models and short questions. After seeing the learning questions, and before scoring the hidden ones, I corrected the marking of code answers without quotes, for both models. The code is in [apps/gateway/router-eval/](apps/gateway/router-eval/). The questions are not in the repository because they belong to their datasets: GSM8K, CRUXEval, ARC, MMLU, AG News and SQuAD.
 
 ## Run it
 
@@ -68,7 +107,7 @@ docker compose -f infra/docker-compose.yml exec postgres \
 | Needs JSON with nested fields | +1 |
 | Short request to classify or extract | -2 |
 
-A score of 2 or more goes to a `large` model first. These rules are starting values and have not been measured yet.
+A score of 2 or more goes to a `large` model first. They add a little accuracy over always using the small model. See [Is the routing any good?](#is-the-routing-any-good)
 
 **Several servers:** `models.base_urls` can list more than one server for a model. The gateway takes two healthy ones at random and uses the less busy one. Each server has its own slots and circuit breaker.
 

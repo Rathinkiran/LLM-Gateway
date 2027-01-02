@@ -1,0 +1,72 @@
+{
+  "scenario": "overhead",
+  "startedAt": "2027-01-02T04:21:12.665Z",
+  "environment": {
+    "commit": "6b7e531",
+    "uncommittedChanges": false,
+    "cpu": "Apple M4",
+    "cores": 10,
+    "memoryGb": 16,
+    "node": "v24.19.0",
+    "power": "battery",
+    "loadAverageBefore": 3.5
+  },
+  "config": {
+    "gateways": 1,
+    "slots": 1000,
+    "modelDelayMs": 100,
+    "rps": 400
+  },
+  "direct": {
+    "sent": 8000,
+    "successPercent": 100,
+    "outcomes": {
+      "ok": 8000
+    },
+    "okMs": {
+      "p50": 101,
+      "p95": 102.1,
+      "p99": 102.4,
+      "max": 114.3
+    },
+    "generatorLateP95Ms": 1.1
+  },
+  "gateway": {
+    "sent": 8000,
+    "successPercent": 100,
+    "outcomes": {
+      "ok": 8000
+    },
+    "okMs": {
+      "p50": 103.5,
+      "p95": 104.9,
+      "p99": 106.8,
+      "max": 119.5
+    },
+    "generatorLateP95Ms": 1.6
+  },
+  "addedP50Ms": 2.5,
+  "addedP95Ms": 2.8,
+  "rounds": [
+    {
+      "direct": 102.1,
+      "gateway": 104.9,
+      "addedP95Ms": 2.8
+    },
+    {
+      "direct": 102.1,
+      "gateway": 104.9,
+      "addedP95Ms": 2.8
+    },
+    {
+      "direct": 102,
+      "gateway": 104.8,
+      "addedP95Ms": 2.8
+    },
+    {
+      "direct": 102,
+      "gateway": 105.2,
+      "addedP95Ms": 3.2
+    }
+  ]
+}
