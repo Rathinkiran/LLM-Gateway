@@ -5,3 +5,4 @@ coverage/
 .env
 .DS_Store
 apps/gateway/router-eval/data/
+PRIVATE-NOTES.md

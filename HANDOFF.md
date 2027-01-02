@@ -7,7 +7,7 @@ Written 1 January 2027, updated 2 January 2027. This file is meant to be enough 
 - The gateway is built, tested and measured. It starts with one command, and the demo scripts, GitHub checks, diagram and dashboard picture are in place.
 - The load tests have been run. Results are in `results/` and in the README.
 - Routing by the small model's first word passed its test on 600 new questions, and is in the gateway. The embedding router failed its test and was not added. See [Results](#13-results-so-far).
-- **Next step:** push, check that the first GitHub run passes, then finish the GitHub page. See [Step 4](#step-4-presentation).
+- **Next step:** finish the GitHub page. See [Step 4](#step-4-presentation).
 
 **Contents**
 
@@ -26,8 +26,6 @@ Written 1 January 2027, updated 2 January 2027. This file is meant to be enough 
 13. [Results so far](#13-results-so-far)
 14. [What is left](#14-what-is-left)
 15. [Known limits](#15-known-limits)
-16. [Interview answers](#16-interview-answers)
-17. [Rules for the next chat](#17-rules-for-the-next-chat)
 
 ---
 
@@ -491,7 +489,7 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 **Git state**
 
 - `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. `3da8755`: one-command start and demo scripts. `73f8447`: GitHub checks. `6d20652`: dashboard and docs.
-- Everything up to `77a7ce3` is on `main` at GitHub (`Rathinkiran/LLM-Gateway`). Run `git status -sb` to see if anything newer is not pushed yet. Push only after the user says yes.
+- Everything is on `main` at GitHub (`Rathinkiran/LLM-Gateway`). Run `git status -sb` to see if anything newer is not pushed yet.
 
 **State of this Mac when this was written**
 
@@ -502,7 +500,7 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 
 ## 11. Problems found and fixed
 
-Good material for interviews. All are fixed.
+All are fixed.
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
@@ -803,31 +801,3 @@ Each needs new hidden questions. Both sets so far are used up.
 - Calls that were running when Redis failed can take an app slightly over its budget.
 - Logs waiting in memory are lost if the gateway stops while both stores are down.
 - Model names in the code and tests are for this setup. There is no deployment.
-
-## 16. Interview answers
-
-| Question | Short answer |
-| --- | --- |
-| Why not use LiteLLM? | In a company I would consider it first. I built this to understand the failure cases, and I can explain and test each decision |
-| Why Redis and Lua? | Several gateways share one limit, and Lua makes check-and-subtract one step |
-| How do you stop overspending? | Reserve the most a call can cost, then refund the rest |
-| What if a model returns 429? | Wait if `Retry-After` is short, otherwise use another model. The breaker stops repeated calls |
-| What if Redis goes down? | The cache is skipped, and each gateway uses a small fixed share of the limits |
-| Can one app see another's answer? | No. The app ID is part of the cache key |
-| What if a stream fails halfway? | It ends with an error. Fallback happens only before the first token |
-| How does smart routing work? | The small model starts the answer. If it is not sure of its first word, I stop it and the large model answers. The sure ones lose no time, because the same answer just continues |
-| How do you know routing works? | I fixed the cut-off on 400 questions, then tested once on 600 new ones. It got 84% right, against 85% for always using the large model, with 61% fewer large calls. My keyword rules got 80.5%, no better than random, and an embedding router also failed, so I replaced the rules where I could prove it |
-| What about many more users? | Gateways hold no important state, so more can be added. The models are the real limit, so extra work is refused early |
-| What was the worst bug? | One JSON Schema could crash the gateway. See section 11 |
-
-## 17. Rules for the next chat
-
-- Commits carry **only the user's name**: no Claude co-author line, and no "Generated with Claude Code" line in pull requests. The Git name and email are already set for this repo.
-- Commit locally, show the results, and push only after the user says yes.
-- Explain things in simple, short language.
-- Stop only programs started in that chat.
-- Never print or commit `.env`.
-- Never claim a number that no saved test supports. In particular, do not say the routing is faster: on this Mac it is slower.
-- Do not tune the routing on either question set again. Both are used up.
-
-**To start, say:** "Read HANDOFF.md and finish Step 4 in section 14."
