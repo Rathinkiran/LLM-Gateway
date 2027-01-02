@@ -7,7 +7,9 @@ Written 1 January 2027, updated 2 January 2027. This file is meant to be enough 
 - The gateway is built, tested and measured. It starts with one command, and the demo scripts, GitHub checks, diagram and dashboard picture are in place.
 - The load tests have been run. Results are in `results/` and in the README.
 - Routing by the small model's first word passed its test on 600 new questions, and is in the gateway. The embedding router failed its test and was not added. See [Results](#13-results-so-far).
-- **Next step:** finish the GitHub page. See [Step 4](#step-4-presentation).
+- An app can also accept the saved answer to a similar question. It is off by default, because it missed its goal: 12.6% of the reused answers were labelled as different questions, and the goal was 10%.
+- All 167 tests pass, on this Mac and on GitHub.
+- **Next step:** choose what to build from [What is left](#14-what-is-left). The suggestion is a cloud model first.
 
 **Contents**
 
@@ -115,7 +117,7 @@ The main code is `chat/chat.service.ts`. Follow it in this order: `answer` -> `c
 2. **Read the request** (`chat/parse-chat-request.ts`). Checks `model`, `messages`, `stream` and `n`. Always sets `max_tokens`, because the budget check needs to know the most a reply can cost. Compiles the JSON Schema, if there is one.
 3. **Start the deadline.** One 60-second limit covers everything: queueing, retries and fallback.
 4. **Route** (`router/`). A named model gives a list of one. `auto` gives an ordered list, and sometimes asks for the first-word check.
-5. **Look in the cache** (`cache/`), if this request may use it. A hit skips every step about models.
+5. **Look in the cache** (`cache/`), if this request may use it. A hit skips every step about models. If the app accepts similar questions, those are looked up next, which can take one short model call.
 6. **For each model in the list:**
    1. **Pick a server** (`balancing/`), leaving out paused ones.
    2. **Reserve** the most this call could use from the request limit, token limit and budget (`limits/`).
@@ -401,6 +403,7 @@ In `.env`, which Git ignores. `.env.example` explains all of them except `SLOT_E
 | `SLOT_EXPIRY_MARGIN_MS` | 30000 | Extra time before a lost slot expires |
 | `BREAKER_OPEN_MS` | 20000 | How long a failing server is skipped |
 | `OUTAGE_SHARE` | 0.1 | Share of limits per gateway while Redis is down |
+| `EMBEDDING_URL`, `EMBEDDING_MODEL` | Empty, `nomic-embed-text` | Finds similar questions. Empty turns that off |
 | `FAKE_PROVIDER_PORT`, `FAKE_PROVIDER_B_PORT` | 4001, 4002 | Fake models |
 
 ## 9. Code map
@@ -416,7 +419,7 @@ apps/
       admin/        admin endpoints
       settings/     reads apps and models, remembers them for 60 s in an outage
       router/       score.ts (rules), router.service.ts (model order)
-      cache/        cache key, single-flight
+      cache/        cache key, single-flight, similar questions
       limits/       reserve and refund, cost, local limits during an outage
       admission/    slots and queue
       balancing/    picks a server
@@ -429,13 +432,13 @@ apps/
       redis.ts, timing.ts, gateway-error.ts, openai-error.filter.ts, health.controller.ts
     test/           4 test files and helpers
     load/           load tests
-    router-eval/    compares routing methods on 600 questions. Its data/ folder is not in Git
+    router-eval/    compares routing methods, and measures similar questions. Its data/ folder is not in Git
   fake-provider/    fake models and their tests
 compose.yaml        one-command start, with its own data
-Dockerfile          images for the gateway and the fake provider
+Dockerfile          images for the gateway, the fake provider and the playground
 demo/               ask.ts (fallback check), outage.ts (traffic with an outage), playground/ (test page and its small server)
 .github/workflows/  checks on every push
-docs/               dashboard picture
+docs/               pictures and the demo video
 infra/              development databases, Prometheus, Grafana dashboard
 results/            load test and routing results
 README.md           user guide
@@ -485,6 +488,10 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 13. **Demo scripts and GitHub checks.** One job runs the build, type check and all tests. The other runs the one-command start and `demo/ask.ts`.
 14. **Dashboard.** The first chart now shows requests by model, so a takeover is visible. The error chart goes from 0 to 100%. Paused servers moved to the top four charts.
 15. **Playground page.** `demo/playground/` shows the path of each question, the model and the reason. Its server holds the app key and accepts only requests from this computer. A second gateway, `gateway-local`, lets the page offer fake and real models side by side. The gateway now sends its reason in `x-gateway-reason`.
+16. **Demo video** in the README.
+17. **Fixed a test that failed by chance on GitHub.** See section 11.
+18. **Similar questions.** First measured on 1,000 labelled question pairs: similarity alone was wrong too often, so the small model checks each match. Then the rule was fixed and tested once on 1,000 other pairs. It missed the goal by a little, so it is off unless an app asks for it. Checked with the real models too: "Which city is the capital of France?" reused the answer in 0.9 s instead of 3.6 s, while Germany, and Rome to Paris instead of Paris to Rome, got new answers.
+19. **Cost per request** on the dashboard.
 
 **Files added or changed for the first-word check**
 
@@ -500,14 +507,14 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 
 **Git state**
 
-- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. `3da8755`: one-command start and demo scripts. `73f8447`: GitHub checks. `6d20652`: dashboard and docs.
+- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. `6445013`: the check added to the gateway. `77a7ce3`: a fixed type check. `3da8755`: one-command start and demo scripts. `73f8447`: GitHub checks. `6d20652`: dashboard and docs. `06b44cd`: playground. `8db1613`: video. `ba3f7cd`: the test that failed by chance. `6129bad`: similar questions and cost per request.
 - Everything is on `main` at GitHub (`Rathinkiran/LLM-Gateway`). Run `git status -sb` to see if anything newer is not pushed yet.
 
 **State of this Mac when this was written**
 
-- PostgreSQL, Redis, Prometheus and Grafana are running in Docker. The gateway, fake models and Ollama are stopped.
+- PostgreSQL, Redis, Prometheus and Grafana are running in Docker. The gateway, fake models and demo (`llm-gateway-demo`) are stopped. Ollama may still be running on port 11434.
 - The development database has all five migrations, and a few small test apps.
-- Ollama has `qwen3.5:0.8b`, `qwen3.5:4b`, `qwen3.5:9b` and `nomic-embed-text`. The gateway needs only the 4b and 9b. The other two were for experiments that failed.
+- Ollama has `qwen3.5:0.8b`, `qwen3.5:4b`, `qwen3.5:9b` and `nomic-embed-text`. The gateway needs the 4b and 9b, and `nomic-embed-text` for similar questions. The 0.8b was for an experiment that failed.
 - `.env` exists and is filled in. It is not in Git.
 
 ## 11. Problems found and fixed
@@ -536,6 +543,13 @@ All are fixed.
 | Dataset downloads were refused (429) | Too many requests to Hugging Face | Fewer and slower requests, with saved pages |
 | Confidence over several words could not be tested | Ollama 0.35 scores only the first word | Only the first word is used |
 | Stopping an unsure model looked like a failure | Normal error handling would charge the full reply and count a fallback | "Unsure" is its own result: a small charge, no fallback, and a success for the breaker |
+
+**Found after that (2 January 2027)**
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| 10 tests with 3 gateways failed once on GitHub, with 401 for a third of the requests | The test released a free port before its gateway used it. Another test file took the port, so the requests went to a gateway with another database | Ports in the 20,000s, which the system never gives out by itself |
+| The embedding model and the chat model pushed each other out of memory | Ollama was set to keep one model | A second Ollama on port 11435 for the embedding model |
 
 **Still true for `local-4b` and `local-9b`:** thinking can use up all of `max_tokens` before any answer is written. Send `"reasoning_effort": "none"`.
 
@@ -600,6 +614,8 @@ OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 olla
 ```
 
 Run Ollama on macOS itself, not in Docker, so it can use the GPU. Then use `"model": "local-4b"` or `"local-9b"`.
+
+For similar questions, also run `OLLAMA_HOST=127.0.0.1:11435 ollama serve` in its own terminal, and set `EMBEDDING_URL=http://127.0.0.1:11435` in `.env`. The one-command start already has that setting. In the playground, choose the real models and "Similar question".
 
 ```bash
 pnpm monitoring:up     # dashboard at http://127.0.0.1:3001
@@ -717,6 +733,18 @@ How they work:
 - Run it again: `ROUTER_SET=final` with `collect.ts` and `confidence.ts`, then `confidence.ts final`. `live.ts` checks a running gateway.
 - Also tried on the learning questions, and failed: 11 clues from the prompt text, and `qwen3.5:0.8b` as the small model (46% right alone).
 
+**Similar questions, 1,000 unused pairs** (`results/similar-questions-hidden.json`)
+
+| Method | Reused | Labelled as different questions |
+| --- | --- | --- |
+| Similarity of 0.9 alone | 475 | 170 (36%) |
+| Similarity of 0.96 alone | 164 | 38 (23%) |
+| **With the small model's check** | 95 | 12 (12.6%) |
+
+- On the pairs used to choose the rule it was 5 of 99 (`similar-questions-tune.json`). Quote the 12.6%, not this one.
+- The check took about 1 s (P50), with the Mac busy.
+- The load tests above ran before this was added, and were not repeated. They do not use it.
+
 **Embedding router, 200 hidden questions** (`results/router.json`)
 
 | Method | Right | Sent to the large model |
@@ -763,22 +791,44 @@ These are not saved as result files.
 
 ## 14. What is left
 
-### Checklist
+**Done:** weeks 1 to 4, load tests, routing, one-command start, GitHub checks, README with diagram, pictures and video, playground, similar questions, cost per request.
 
-- [x] Weeks 1 to 4
-- [x] Step 1: run the load tests
-- [x] Step 2: save and report the results
-- [x] Step 3: routing: the embedding router failed its test, the first-word check passed and was added
-- [ ] **Step 4: presentation** <- nearly done
+### Small steps on GitHub and the resume
 
-### Step 4: presentation
-
-- [x] One-command start
-- [x] GitHub checks written. **They only run after a push.** Look at the first run. The tests use short waits (200 to 700 ms), so a slow GitHub computer could make one fail by chance
-- [x] README diagram and dashboard picture
-- [x] Demo video in the README: `docs/demo.mp4`, with `docs/demo.gif` as a preview at 4 times the speed. GitHub does not play videos from a repository, so the README links to the copy on jsDelivr, fixed to commit `8db1613`. If the video changes, change that link too
 - [ ] GitHub page: description and topics, under the gear next to "About"
-- [ ] Resume: add the repository link
+- [ ] Resume: use the updated lines with the repository link
+
+The README's video link is fixed to commit `8db1613`, because GitHub does not play videos from a repository. If `docs/demo.mp4` changes, change that link too.
+
+### Next to build, in this order
+
+None of these is started. 1, 2 and 3 are the suggested set. 4 was discussed and put off until later.
+
+**1. A cloud model** (OpenAI, Claude or Gemini: the provider is not chosen yet). It gives real costs and a real fallback from local to cloud. What it needs:
+
+- An API key per provider, read from `.env`. Never in the database, the logs, an error message or Git.
+- For an OpenAI-style API: send the key as a header in `providers/openai-style.provider.ts`, a line in `provider.factory.ts`, and a migration with a row in `models`, with the real prices. Another API needs its own class.
+- Check what that API accepts. The gateway passes on fields such as `reasoning_effort` and `max_tokens`, and the first-word check needs `logprobs`.
+- Off without a key, so that the tests, GitHub checks and demo stay free and keep using the fake models.
+- A spending limit in the provider's own account too, not only the gateway's budget.
+
+**2. Request tracing** with OpenTelemetry: one trace per request, with the key check, cache, queue, each model call and retry. Never put prompt text in a trace.
+
+**3. Alerts:** high error rate, a paused server, or an app at 80% of its budget. Prometheus already has the first two. The budget is in Redis, so it needs a new metric.
+
+**4. Put the playground online, for free.** Checked on 2 January 2027:
+
+- **Best fit:** Oracle Cloud Always Free, an Arm server with 2 CPUs and 12 GB, which can run `compose.yaml` as it is. Catches: it may be out of capacity, and a server that stays under 20% CPU, network and memory for 7 days can be taken back.
+- Render with Neon and Upstash also has free plans, but the app sleeps after 15 minutes, free services cannot receive private traffic, and Upstash allows 500,000 Redis commands a month.
+- **Before it is public:** HTTPS, a limit per visitor, a switch that does not turn a model off for everyone, a page that accepts its public address (it accepts only localhost now), and a strong `ADMIN_API_KEY`. Keep the admin endpoints, metrics and databases private.
+- Use the fake models there. The real ones are too slow without a GPU.
+
+**Later, if wanted:** hide private data such as emails and card numbers before a prompt goes to a cloud model, and an admin page for apps, keys and usage.
+
+### Decided against
+
+- **Dynamic batching, KV cache management and GPU utilization.** They belong to the program that runs the model (Ollama or vLLM), and the gateway cannot reach them. The gateway's part is slots, the queue and load balancing. With several model servers, sending prompts with the same start to the same server could make sense.
+- **Kubernetes, chat history, document search and agents.** Too much for this project, or a job for the apps that use the gateway.
 
 ### Ideas to improve the routing
 

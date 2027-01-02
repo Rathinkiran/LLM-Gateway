@@ -4,7 +4,7 @@
 
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL and API key.
 
-**Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it is, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
+**Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it is, and moves to another model if that one fails. Repeated requests are answered from a private cache, an app can choose to reuse answers to similar questions, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
 
 **Contents:** [Demo](#demo) · [How it works](#how-it-works) · [Results](#results) · [Run it](#run-it) · [Choosing a model](#choosing-a-model) · [Cache](#cache) · [JSON answers](#json-answers) · [Limits](#limits) · [When a model fails](#when-a-model-fails) · [Outages](#when-redis-or-postgresql-is-down) · [Charts](#charts) · [Test](#test) · [What is next](#what-is-next)
 
@@ -386,4 +386,7 @@ There are 167 tests: 155 for the gateway and 12 for the fake provider. The load 
 
 ## What is next
 
+- A cloud model, for real costs and a fallback from local to cloud.
+- A trace for each request, and alerts for errors and budgets.
+- The playground online.
 - Test the first-word check with models that are further apart, and for JSON, tools and thinking.
