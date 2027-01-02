@@ -66,6 +66,9 @@ interface Answer {
   sent: boolean;
 }
 
+/** What one model call gave. "unsure" means the model was stopped after its first word. */
+type CallOutcome = { response: ChatResponse; sent: boolean } | 'unsure';
+
 interface Failure {
   model: string;
   reason: string;
@@ -84,6 +87,10 @@ interface Run {
   req: ChatRequest;
   check?: AnswerCheck;
   models: ModelEntity[];
+  /** Why the models are in this order. */
+  reason: string;
+  /** Set until the first model's first word is checked. */
+  minFirstLogprob?: number;
   startedAt: number;
   /** Aborts when the app disconnects or the deadline passes. */
   signal: AbortSignal;
@@ -140,6 +147,7 @@ export class ChatService {
       req,
       check,
       models: [],
+      reason: 'not routed',
       startedAt: performance.now(),
       signal: AbortSignal.any([disconnected, deadline.signal]),
       sink: sink && (includeUsage ? sink : withoutUsage(sink)),
@@ -154,11 +162,10 @@ export class ChatService {
       failures: [],
     };
 
-    let reason = 'not routed';
     let answer: Answer | undefined;
     let failure: unknown;
     try {
-      ({ models: run.models, reason } = await this.router.route(req));
+      Object.assign(run, await this.router.route(req));
       answer = await this.cachedOrNew(run, this.cache.keyFor(app, req, cacheOptions));
       const by = answeredBy(run, answer.model.name);
       if (!run.sink) return { by, response: answer.response };
@@ -169,7 +176,7 @@ export class ChatService {
       throw error;
     } finally {
       clearTimeout(deadlineTimer);
-      this.record(run, reason, createdAt, failure === undefined ? answer : undefined, failure);
+      this.record(run, createdAt, failure === undefined ? answer : undefined, failure);
     }
   }
 
@@ -218,7 +225,7 @@ export class ChatService {
     }
   }
 
-  private record(run: Run, reason: string, createdAt: Date, answer: Answer | undefined, failure: unknown): void {
+  private record(run: Run, createdAt: Date, answer: Answer | undefined, failure: unknown): void {
     const { app, attempts, failures } = run;
     const hit = run.cache === 'hit';
     const usage = hit ? undefined : answer?.response.usage;
@@ -229,7 +236,7 @@ export class ChatService {
         appId: app.id,
         promptHash: hash(run.req.messages),
         tier: (answer?.model ?? run.models[0])?.tier ?? null,
-        routeReason: [reason, ...failures.map(({ model, reason }) => `${model} failed: ${reason}`)].join('; '),
+        routeReason: [run.reason, ...failures.map(({ model, reason }) => `${model} failed: ${reason}`)].join('; '),
         finalModelId: answer?.model.id ?? null,
         cacheHit: hit,
         status: answer ? 'success' : 'error',
@@ -258,7 +265,7 @@ export class ChatService {
       costUsd: run.spentNano / 1e9,
       calls: attempts.map((attempt) => ({
         model: nameOf(attempt.modelId),
-        result: attempt.errorType ?? 'success',
+        result: attempt.errorType ?? attempt.status,
         inputTokens: attempt.inputTokens,
         outputTokens: attempt.outputTokens,
       })),
@@ -270,13 +277,21 @@ export class ChatService {
   private async tryModels(run: Run): Promise<Answer> {
     let lastError: unknown;
     let retryAfter = Infinity;
-    for (const model of run.models) {
+    let waiting = [...run.models];
+    nextModel: for (let model = waiting.shift(); model; model = waiting.shift()) {
       let req = run.req;
       let retries = 0;
       run.lastServerId = undefined;
       for (;;) {
         try {
-          const { response, sent } = await this.callModel(run, model, req);
+          const outcome = await this.callModel(run, model, req);
+          if (outcome === 'unsure') {
+            // The large models take over. If they all fail, an unsure answer is still better than none.
+            const isLarge = (other: ModelEntity) => other.tier === 'large';
+            waiting = [...waiting.filter(isLarge), model, ...waiting.filter((other) => !isLarge(other))];
+            continue nextModel;
+          }
+          const { response, sent } = outcome;
           const problem = run.check?.(response);
           if (!problem) return { model, response, sent };
 
@@ -297,6 +312,7 @@ export class ChatService {
           await pause(wait, run.signal);
         }
       }
+      run.minFirstLogprob = undefined; // It fits only the first model.
       const wait = lastError instanceof GatewayError ? lastError.retryAfterSeconds : undefined;
       retryAfter = Math.min(retryAfter, wait ?? 1);
       run.failures.push({ model: model.name, reason: errorTypeOf(lastError) });
@@ -307,7 +323,7 @@ export class ChatService {
   }
 
   /** One call to one server: reserve, take a slot, call, then give back the slot and the unused reservation. */
-  private async callModel(run: Run, model: ModelEntity, req: ChatRequest) {
+  private async callModel(run: Run, model: ModelEntity, req: ChatRequest): Promise<CallOutcome> {
     // Paused servers are left out before the queue, so nobody waits for one that is known to be failing.
     const server = await this.balancer.pick(model, run.lastServerId);
     run.lastServerId = server.id;
@@ -326,14 +342,20 @@ export class ChatService {
         const attempt = this.startAttempt(run, model, server.url);
         const attemptStartedAt = performance.now();
         try {
-          const { response, sent } = await this.send(run, model, server.url, req);
-          const { usage } = response;
+          const outcome = await this.send(run, model, server.url, req);
+          if (outcome === 'unsure') {
+            attempt.status = 'unsure';
+            used = maxCostOf(model, { ...req, max_tokens: 1 });
+            await this.breaker.report(server, callId, 'success');
+            return outcome;
+          }
+          const { usage } = outcome.response;
           attempt.status = 'success';
           attempt.inputTokens = usage?.prompt_tokens ?? 0;
           attempt.outputTokens = usage?.completion_tokens ?? 0;
           used = usage ? costOf(model, usage.prompt_tokens, usage.completion_tokens) : max;
           await this.breaker.report(server, callId, 'success');
-          return { response, sent };
+          return outcome;
         } catch (error) {
           attempt.errorType = errorTypeOf(error);
           if (run.streaming || !FREE.has(attempt.errorType)) used = max;
@@ -350,7 +372,7 @@ export class ChatService {
     }
   }
 
-  private async send(run: Run, model: ModelEntity, url: string, req: ChatRequest) {
+  private async send(run: Run, model: ModelEntity, url: string, req: ChatRequest): Promise<CallOutcome> {
     const provider = this.providers.create(model, url);
     const tooSlow = new AbortController();
     // A model that got less than its normal time because of the deadline is not at fault: the deadline fires first.
@@ -361,12 +383,20 @@ export class ChatService {
     const signal = AbortSignal.any([run.signal, tooSlow.signal]);
     try {
       // JSON must be checked as a whole before any of it is sent, so it is never streamed from the model.
-      if (!run.sink || run.check) return { response: await provider.chat(req, signal), sent: false };
+      const checkFirst = run.minFirstLogprob !== undefined;
+      if (!checkFirst && (!run.sink || run.check)) return { response: await provider.chat(req, signal), sent: false };
 
       const chunks: ChatChunk[] = [];
       let written = 0;
-      for await (const chunk of provider.stream(req, signal)) {
+      // A reply that is not streamed to the app is also read as a stream here, so it can be stopped after one word.
+      for await (const chunk of provider.stream(checkFirst ? { ...req, logprobs: true } : req, signal)) {
+        const logprob = checkFirst ? takeLogprob(chunk) : undefined;
         chunks.push(chunk);
+        if (run.minFirstLogprob !== undefined && (logprob !== undefined || hasOutput(chunk))) {
+          // Leaving the loop also cancels the call.
+          if (!this.sureEnough(run, logprob)) return 'unsure';
+        }
+        if (!run.sink) continue;
         // Until there is real output, nothing is sent and another model can still take over.
         if (!run.streaming && !hasOutput(chunk)) continue;
         if (!run.streaming) {
@@ -375,10 +405,19 @@ export class ChatService {
         }
         for (; written < chunks.length; written++) await run.sink.write(chunks[written], run.signal);
       }
-      return { response: joinChunks(chunks), sent: true };
+      return { response: joinChunks(chunks), sent: run.sink !== undefined };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Checks the first word, once per request. A model that gives no score keeps the request. */
+  private sureEnough(run: Run, logprob: number | undefined): boolean {
+    const sure = logprob === undefined || logprob >= run.minFirstLogprob!;
+    const percent = logprob === undefined ? 'without a score' : `${(100 * Math.exp(logprob)).toFixed(1)}% sure`;
+    run.reason = `first word ${percent}${sure ? '' : ', so large model'}`;
+    run.minFirstLogprob = undefined;
+    return sure;
   }
 
   private startStream(run: Run, by: AnsweredBy): void {
@@ -435,6 +474,16 @@ function hasOutput(chunk: ChatChunk): boolean {
     ({ delta = {}, finish_reason }) =>
       finish_reason || Object.entries(delta).some(([name, value]) => name !== 'role' && value !== null && value !== ''),
   );
+}
+
+/** Removes the scores from a chunk, because the app did not ask for them, and returns the first one. */
+function takeLogprob(chunk: ChatChunk): number | undefined {
+  let first: unknown;
+  for (const choice of chunk.choices) {
+    first ??= (choice.logprobs as { content?: { logprob?: unknown }[] } | null | undefined)?.content?.[0]?.logprob;
+    delete choice.logprobs;
+  }
+  return typeof first === 'number' ? first : undefined;
 }
 
 /** The gateway always asks the model for usage. An app that did not ask must not see it. */

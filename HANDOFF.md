@@ -6,7 +6,7 @@ Written 1 January 2027. This file is meant to be enough on its own: what the pro
 
 - The gateway is built and tested. Left: the one-command start and the demo video. Two optional ideas were dropped (section 3).
 - The load tests have been run. Results are in `results/` and in the README.
-- The learning router was measured and **not** added, because it did not clearly beat a random choice. See [Results](#13-results-so-far).
+- Routing by the small model's first word passed its test on 600 new questions, and is in the gateway. The embedding router failed its test and was not added. See [Results](#13-results-so-far).
 - **Next step:** the presentation. See [Step 4](#step-4-presentation).
 
 **Contents**
@@ -37,7 +37,7 @@ A standalone resume project: one API between apps and several AI models. It shou
 
 > Built an LLM gateway in NestJS, Redis and PostgreSQL with smart routing, fallback and per-app budgets. Kept X% of requests successful during a full model outage at Y requests per second, with Z ms added P95 latency.
 
-Measured: **X = 100%, Y = 400, Z = 3 ms** (2.8 ms). The models were fake ones, so say "simulated outage".
+Measured: **X = 100%, Y = 400, Z = 3 ms** (3.2 ms). The models were fake ones, so say "simulated outage".
 
 It runs on one 16 GB Mac with local and fake models, so it needs no paid API. The original 6-week plan is `LLM gateway architecture and build plan.pdf` in the Downloads folder. Everything important from it is repeated here.
 
@@ -116,7 +116,7 @@ The main code is `chat/chat.service.ts`. Follow it in this order: `answer` -> `c
 1. **Check the API key** (`auth/api-key.guard.ts`). The key is hashed and looked up. A wrong key gets 401 and is only counted, not saved, so strangers cannot fill the database.
 2. **Read the request** (`chat/parse-chat-request.ts`). Checks `model`, `messages`, `stream` and `n`. Always sets `max_tokens`, because the budget check needs to know the most a reply can cost. Compiles the JSON Schema, if there is one.
 3. **Start the deadline.** One 60-second limit covers everything: queueing, retries and fallback.
-4. **Route** (`router/`). A named model gives a list of one. `auto` gives an ordered list.
+4. **Route** (`router/`). A named model gives a list of one. `auto` gives an ordered list, and sometimes asks for the first-word check.
 5. **Look in the cache** (`cache/`), if this request may use it. A hit skips every step about models.
 6. **For each model in the list:**
    1. **Pick a server** (`balancing/`), leaving out paused ones.
@@ -124,6 +124,7 @@ The main code is `chat/chat.service.ts`. Follow it in this order: `answer` -> `c
    3. **Take a slot**, or wait in the queue (`admission/`).
    4. **Check the breaker again**, because the server may have failed while this request waited.
    5. **Call the model** with its own 40-second timeout (`providers/`).
+      With the first-word check, the first model is stopped after one word if it is not sure. Then the large models go first.
    6. **Report** the result to the breaker, free the slot, and refund what was not used.
    7. **Check the JSON**, if JSON was asked for. A bad answer gets one repair request.
    8. On failure: retry once, move to the next model, or stop. See [Retries and fallback](#retries-and-fallback).
@@ -166,7 +167,15 @@ Only for `"model": "auto"`. A named model is used exactly as asked, or the app g
 
 1. The candidates are `DEFAULT_MODEL` and `FALLBACK_MODELS`.
 2. Models that cannot do the job are removed: no tool support when tools are needed, or not enough context length.
-3. The prompt is scored by `router/score.ts`:
+3. **First-word check**, for plain text with `reasoning_effort: "none"`, if the small model has a cut-off (`models.min_first_logprob`) and a large model is available:
+   - The small model starts its answer as a stream with `logprobs: true`, even if the app did not ask for a stream.
+   - Sure enough of the first word: it goes on, and nothing is lost.
+   - Not sure: the gateway leaves the stream, which cancels the call. The large models go next, then the small one again without the check.
+   - An unsure call is not a failure. The breaker counts a success, the attempt is saved as `unsure`, `x-gateway-fallback` stays `false`, and only the prompt and one word are charged.
+   - No score in the reply: the small model keeps the request.
+   - It runs after the cache lookup, so a saved answer asks no model.
+   - The code is `sureEnough` and `tryModels` in `chat.service.ts`, and `canCheckFirstWord` in `router.service.ts`.
+4. **Keyword rules**, for everything else. The prompt is scored by `router/score.ts`:
 
 | Signal | Points |
 | --- | --- |
@@ -176,16 +185,16 @@ Only for `"model": "auto"`. A named model is used exactly as asked, or the app g
 | JSON with objects inside objects | +1 |
 | Under about 300 tokens, with classify, categorize, extract, label or tag | -2 |
 
-4. **A score of 2 or more puts `large` models first. Anything lower puts `small` models first.** The others stay in the list as backup.
-5. The reason is saved, such as `score=4: code, reasoning`.
+5. **A score of 2 or more puts `large` models first. Anything lower puts `small` models first.** The others stay in the list as backup.
+6. The reason is saved, such as `score=4: code, reasoning` or `first word 60.7% sure, so large model`.
 
 Details that matter:
 
 - Code and words are looked for only in the user's messages. A system prompt repeats in every request and would skew every score.
 - Only the first and last 2,000 characters of long text are scanned, because some patterns get very slow on long repetitive text.
-- **No AI is involved.** It is fast and free, but it does not understand meaning. "Why did the Roman Empire fall?" scores 0, and "What is my phone plan?" scores 2.
-- **The points were measured on 200 hidden questions:** 78% right, against 75.5% for always small and 82% for always large. That is not proven better than a random choice with the same share of large calls.
-- `auto` currently uses only the fake models.
+- **The rules use no AI.** That is fast and free, but it does not understand meaning. "Why did the Roman Empire fall?" scores 0, and "What is my phone plan?" scores 2.
+- **The rules were no better than a random choice** in either test. See [Results](#13-results-so-far). They stay for requests the first-word check was not tested on.
+- `auto` uses only the fake models by default. For the local ones, set `DEFAULT_MODEL=local-4b` and `FALLBACK_MODELS=local-9b`.
 
 ### Load balancing
 
@@ -292,6 +301,7 @@ Two fake models, `fake-a` (port 4001, small, no tools) and `fake-b` (port 4002, 
 | `completionTokens` | Reply length |
 | `omitUsage` | Leaves out the token counts |
 | `chunkDelayMs`, `dropAfterChunks` | Slow or broken streams |
+| `firstLogprob` | How sure the model is of its first word |
 
 ## 6. Data: PostgreSQL and Redis
 
@@ -301,13 +311,13 @@ Two fake models, `fake-a` (port 4001, small, no tools) and `fake-b` (port 4002, 
 | --- | --- |
 | `apps` | id, name, requests_per_min, tokens_per_min, monthly_budget, cache_enabled |
 | `api_keys` | id, app_id, key_hash, prefix, expires_at, revoked_at |
-| `models` | id, name, upstream_name, provider, tier, base_urls, context_limit, supports_tools, max_slots, input_price, output_price, enabled |
+| `models` | id, name, upstream_name, provider, tier, base_urls, context_limit, supports_tools, max_slots, input_price, output_price, enabled, min_first_logprob |
 | `requests` | id, app_id, prompt_hash, tier, route_reason, final_model_id, cache_hit, status, error_type, input_tokens, output_tokens, estimated_cost, latency_ms, first_token_ms, created_at |
 | `attempts` | id, request_id, model_id, server, attempt_no, status, error_type, latency_ms, input_tokens, output_tokens, created_at |
 
 `requests.latency_ms` includes waiting for a slot. `attempts.latency_ms` does not.
 
-There are four migrations in `apps/gateway/src/db/migrations/`: first tables, apps and keys, second fake model, servers and audit.
+There are five migrations in `apps/gateway/src/db/migrations/`: first tables, apps and keys, second fake model, servers and audit, first-word check.
 
 ### Models in the database
 
@@ -442,10 +452,36 @@ Lua scripts are in the `scripts.ts` file of `limits/`, `admission/`, `cache/` an
 - Discussed how to make routing stronger, which led to the learning router idea.
 - Wrote the load tests.
 
+**2 January 2027, in order**
+
+1. **Load tests.** Ran all 8 against fake models (section 12 lists them). All passed their own sanity checks. 5 ran on battery and 3 plugged in, and each result file says which. The automatic tests passed before and after.
+2. **Collected routing questions.** 600 public questions with known answers, from 6 datasets. 400 for learning, 200 hidden. Both local models answered all of them, and a script marked the answers.
+3. **Embedding router: failed.** It finds the 40 most similar known questions and checks which model did better on them. On the 200 hidden questions it got 82%, but by sending 80% to the large model. A random choice with the same share does about as well. An embedding knows what a question is *about*, not how *hard* it is.
+4. **Keyword rules: also no better than random.**
+5. **Prompt clues: failed.** Tested 11 clues such as length, numbers, conditions and steps, on the learning questions only. They did 0.9 points worse than random.
+6. **Looked at how others do it:** RouteLLM, LiteLLM, and papers on routing. Several use the small model's own confidence instead of the prompt (arXiv 2602.22090).
+7. **First-word confidence: promising.** On the learning questions, `qwen3.5:4b` handing over to `qwen3.5:9b` beat random by 2.4 points. With `qwen3.5:0.8b` as the small model it did not work, because that model gets only 46% right alone.
+8. **Fixed the cut-off, then tested on 600 new questions.** The settings were saved in `final-settings.json` first. None of the new questions were in the first set. The pass rule was also set first: clearly better than both the rules and random. **It passed**, and was scored only once.
+9. **Checked Ollama's API.** Its docs suggested that only the native API returns logprobs. In fact `/v1/chat/completions` returns the same value, also while streaming: 12 of 12 questions matched. So the gateway needs no extra call. It starts the small model's answer and either continues it or stops it.
+10. **Built it into the gateway**, with 15 new tests and one new migration.
+11. **Checked it with the real models** through a running gateway (`router-eval/live.ts`). See section 13.
+
+**Files added or changed for the first-word check**
+
+| File | Change |
+| --- | --- |
+| `src/router/router.service.ts` | Decides if the check applies (`canCheckFirstWord`) |
+| `src/chat/chat.service.ts` | Reads the score, stops the small model, hands over (`sureEnough`, `tryModels`, `send`) |
+| `src/db/migrations/1799100000000-first-word-check.ts` | Adds `models.min_first_logprob` and sets it for `qwen3.5:4b` |
+| `src/db/entities.ts` | The new column, and the attempt status `unsure` |
+| `fake-provider/src/server.ts` | `firstLogprob`, so tests can make the fake model sure or unsure |
+| `test/answers.spec.ts` | The 15 new tests |
+| `router-eval/confidence.ts`, `clues.ts`, `live.ts`, `final-settings.json` | The experiments, and the fixed settings |
+
 **Git state**
 
-- Everything is on `main` at GitHub (`Rathinkiran/LLM-Gateway`), including the load tests and this file.
-- `ce37a89` is the last commit of Week 4. The commits after it add the load tests and this file.
+- `b40a89c`: load test results and the first routing test. `26a7302`: the first-word test on 600 new questions. The commit after that adds the check to the gateway and updates this file.
+- **These commits are only on this computer.** GitHub (`Rathinkiran/LLM-Gateway`) ends at `6b7e531`. Push only after the user says yes.
 
 ## 11. Problems found and fixed
 
@@ -463,6 +499,16 @@ Good material for interviews. All are fixed.
 | Cache hits made models look faster | They were counted under the model's name | They have their own label |
 | Scoring could be slow on long text | Some patterns are slow on repetitive text | Only the start and end are scanned |
 | A repair that was too large blamed the app with a 400 | A repair is longer than the original request | It moves to the next model |
+
+**Found while measuring the routing (2 January 2027)**
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| A model run stopped at 549 of 600 and looked finished | Ollama gave up on an answer that repeated itself, and the script hid the error | Such answers count as wrong for both models. Line counts are checked before scoring |
+| Right code answers were marked wrong | They had no quotes around the text | Marking fixed for both models, before the hidden questions were scored |
+| Dataset downloads were refused (429) | Too many requests to Hugging Face | Fewer and slower requests, with saved pages |
+| Confidence over several words could not be tested | Ollama 0.35 scores only the first word | Only the first word is used |
+| Stopping an unsure model looked like a failure | Normal error handling would charge the full reply and count a fallback | "Unsure" is its own result: a small charge, no fallback, and a success for the breaker |
 
 **Still true for `local-4b` and `local-9b`:** thinking can use up all of `max_tokens` before any answer is written. Send `"reasoning_effort": "none"`.
 
@@ -529,7 +575,7 @@ Press Ctrl+C in the gateway, fake provider and Ollama terminals. Then run `pnpm 
 ### Automatic tests
 
 ```bash
-pnpm test                                    # builds, then runs all 140 tests; needs PostgreSQL and Redis
+pnpm test                                    # builds, then runs all 155 tests; needs PostgreSQL and Redis
 cd apps/gateway && pnpm exec tsc --noEmit    # type check, including the load tests
 ```
 
@@ -537,11 +583,40 @@ cd apps/gateway && pnpm exec tsc --noEmit    # type check, including the load te
 | --- | --- |
 | `gateway.spec.ts` | Basic requests, keys, admin, limits, costs |
 | `reliability.spec.ts` | Retries, fallback, breaker, streaming, outages |
-| `answers.spec.ts` | Cache, router, JSON checks, load balancing, metrics |
+| `answers.spec.ts` | Cache, keyword rules, first-word check, JSON checks, load balancing, metrics |
 | `multi-gateway.spec.ts` | 3 real gateway processes racing for the same limits, budget, slots, breaker and cache |
 | `fake-provider/test/server.spec.ts` | The fake models |
 
 Tests use temporary databases and clean up afterwards.
+
+143 are for the gateway and 12 for the fake provider. The first-word tests cover: sure and unsure answers, streamed and not; the charge for a stopped call; the large model failing afterwards; the small model failing first; a missing score; saved answers; and every kind of request that must skip the check.
+
+### Try the first-word check
+
+Start Ollama, and start the gateway with the local models:
+
+```bash
+DEFAULT_MODEL=local-4b FALLBACK_MODELS=local-9b pnpm start:gateway
+```
+
+Send `"model": "auto"` with `"reasoning_effort": "none"`. Look at `x-gateway-model` in the reply, and `route_reason` in the `requests` table.
+
+### Routing experiments
+
+Run from `apps/gateway`, with Ollama running. The questions and answers are in `router-eval/data/`, which is **only on this computer**. Without that folder, everything must be downloaded and answered again.
+
+| Command | What it does | Time here |
+| --- | --- | --- |
+| `node router-eval/collect.ts prompts` | Downloads the questions | Minutes |
+| `node router-eval/collect.ts run qwen3.5:4b` | One model answers all of them. Can be stopped and continued | About 35 min, and 60 min for `qwen3.5:9b` |
+| `node router-eval/collect.ts embed`, then `evaluate.ts learn` and `evaluate.ts hidden` | The embedding router | |
+| `node router-eval/clues.ts` | The prompt clues | |
+| `node router-eval/confidence.ts first qwen3.5:4b`, then `report` | The first-word check on the learning questions | About 10 min |
+| `node router-eval/confidence.ts lock` | Saves the cut-off. Refuses if it is already saved | |
+| `node router-eval/confidence.ts final` | Scores the 600 new questions | Seconds |
+| `node router-eval/live.ts 2` | 30 questions through a running gateway. Needs `GATEWAY_URL` and `GATEWAY_KEY` | About 10 min |
+
+Put `ROUTER_SET=final` in front of `collect.ts` and `confidence.ts first` to work on the second set.
 
 ### Load tests
 
@@ -578,7 +653,7 @@ How they work:
 
 | Test | Result |
 | --- | --- |
-| Added delay | 2.5 ms P50, 2.8 ms P95 |
+| Added delay | 2.6 ms P50, 3.2 ms P95. Measured again after adding the first-word check; it was 2.5 and 2.8 before |
 | First model down for 22 s | 8,799 of 8,799 succeeded. P95 426 ms during the outage |
 | The same without a second model | 0% during the outage |
 | Ramp to 800 a second | 100% succeeded. P95 is flat to 600, then rises to 114 ms |
@@ -586,7 +661,25 @@ How they work:
 | Races on 3 gateways, 5 runs | Limit exact, no overspending, 1 model call for 500 identical requests |
 | 20% broken JSON | 99.8% valid, against 80.4% directly. 0 broken answers returned |
 
-**Routing, 200 hidden questions** (`results/router.json`)
+**First-word routing, 600 new questions** (`results/router-confidence.json`)
+
+| Method | Right | Sent to the large model |
+| --- | --- | --- |
+| Always small | 80.2% | 0% |
+| Keyword rules | 80.5% | 18% |
+| **First-word check** | **84.0%** | **39%** |
+| Always large | 85.0% | 100% |
+
+- The cut-off was chosen on the 400 learning questions, then fixed in `router-eval/final-settings.json` before this set was scored once.
+- Over the rules: +3.5 points (1.3 to 5.7). Over random: +1.9 (0.5 to 3.4). Against always large: -1 (-2.7 to 0.7).
+- **Live check** (`results/router-live.json`): 30 questions through a running gateway with both real models. Same choice as the test 30 of 30 times, and 10 went to the large model.
+- **It is slower than always using the large model on this Mac:** 5.7 s against 3.6 s with 1 model loaded, and 5.8 s against 4.2 s when Ollama may keep 2. Both do not fit in 16 GB, so each switch reloads a model. The second run was partly or fully on battery with almost full swap. Do not claim that routing is faster.
+- `estimatedSeconds` in `router-confidence.json` assumes both models stay loaded. It is not a measurement.
+- This set is used up too. Do not tune the cut-off on it.
+- Run it again: `ROUTER_SET=final` with `collect.ts` and `confidence.ts`, then `confidence.ts final`. `live.ts` checks a running gateway.
+- Also tried on the learning questions, and failed: 11 clues from the prompt text, and `qwen3.5:0.8b` as the small model (46% right alone).
+
+**Embedding router, 200 hidden questions** (`results/router.json`)
 
 | Method | Right | Sent to the large model |
 | --- | --- | --- |
@@ -598,7 +691,7 @@ How they work:
 - The bar, set before scoring the hidden questions: beat both the rules and a random choice with the same share of large calls, with the whole 95% range above zero. The learning router got +1.3 points over random, range -0.2 to 2.9, so it failed.
 - The models agree on 85% of questions, so choosing between them cannot gain much.
 - The hidden questions are now used. Do not tune a router and score it on them again. Collect new ones.
-- Not tried: "try small, check, upgrade if weak", and models that are further apart.
+- Not tried: models that are further apart.
 
 **Earlier one-off runs**
 
@@ -637,26 +730,52 @@ These are not saved as result files.
 - [x] Weeks 1 to 4
 - [x] Step 1: run the load tests
 - [x] Step 2: save and report the results
-- [x] Step 3: learning router: measured, and not added because it did not clear the bar
+- [x] Step 3: routing: the embedding router failed its test, the first-word check passed and was added
 - [ ] **Step 4: presentation** <- next
 
 ### Step 4: presentation
 
-- Start the whole project with one command, using the fake models.
-- Finish the README with a diagram, decisions, results and limits.
-- Record a 2-minute demo: send traffic, switch off a model, show it recover.
+Do these in order.
+
+1. **Push to GitHub**, after the user says yes.
+2. **One-command start.** Today it takes 5 commands and 2 terminals. Aim for one `docker compose` command that starts PostgreSQL, Redis, the migration, both fake models and the gateway.
+   - Write a Dockerfile for the gateway and one for the fake provider. Neither exists yet.
+   - Inside Docker, the fake models have other addresses than `127.0.0.1`, so `models.base_urls` must be set for that setup.
+   - The gateway and its metrics listen only on `127.0.0.1`. In a container that has to be a setting. Keep the ports open only to this computer.
+   - Done when a fresh clone answers a request after that one command.
+3. **Automatic checks on GitHub.** Run the build, type check and all tests on every push, with PostgreSQL and Redis as services.
+4. **README diagram as a picture**, and a screenshot of the Grafana dashboard during an outage test.
+5. **2-minute demo video:**
+   - Send traffic and show the dashboard.
+   - Switch off `fake-a`, and show that requests still succeed. Switch it on, and show the recovery.
+   - Ask an easy and a hard question with the local models, and show which one answered and why.
+6. **Resume and GitHub page:** add the repository link, a short description and topics.
+
+### Ideas to improve the routing
+
+Each needs new hidden questions. Both sets so far are used up.
+
+- **A larger gap between the models.** `qwen3.5:9b` is only about 5 points better than `qwen3.5:4b`, which limits what any router can gain. A paid large model would show more, but needs API keys for providers, which are not supported yet.
+- **JSON, tools and thinking.** Test the check there, or find another signal. They use the keyword rules today, which did not beat random.
+- **Speed with both models loaded.** Needs more memory, two computers, or a hosted large model.
+- **Maths.** The check sent 58% of maths questions to the large model but reached only 88%, against 94% for the large model alone. This is its weakest subject.
+- **A cut-off per app**, so an app can choose between quality and speed.
 
 ### Optional
 
 - Send the same 20 requests to Ollama with `OLLAMA_NUM_PARALLEL` at 1, then 2. Compare total time, time to first token and memory.
 - Separate queues for large and small prompts.
 - Shadow mode: log what a new routing rule would choose, without using it.
+- Add the routing choice to the Grafana dashboard. The metric `gateway_model_calls_total` already has the result `unsure`.
 
 ## 15. Known limits
 
 - Everything runs on one computer, with one Redis and one PostgreSQL. Several gateways can run, but those two are single copies.
 - The gateway has no HTTPS and listens only on this computer. Put a proxy with HTTPS in front before exposing it.
 - Prices are placeholders, so cost is an estimate.
+- The first-word check is proven only for `qwen3.5:4b` with `qwen3.5:9b`, short English questions and thinking off. Another small model needs its own cut-off.
+- With `local-4b` and `local-9b` on a 16 GB Mac, the first-word check costs time, because the models take turns in memory.
+- An unsure request waits for two models: the first word of the small one, then the whole answer of the large one.
 - Cached answers are stored in Redis, and on its disk, for an hour.
 - JSON Schemas come from apps, and a slow `pattern` could hold up the gateway. Give keys only to trusted apps.
 - If a gateway crashes during a call, that reservation stays charged. This wastes a little budget but never overspends it.
@@ -676,8 +795,8 @@ These are not saved as result files.
 | What if Redis goes down? | The cache is skipped, and each gateway uses a small fixed share of the limits |
 | Can one app see another's answer? | No. The app ID is part of the cache key |
 | What if a stream fails halfway? | It ends with an error. Fallback happens only before the first token |
-| Why rules for routing and not an LLM? | Rules are fast, free and easy to explain. An LLM would add cost and delay to every request |
-| How do you know routing works? | I tested it on 200 hidden questions. The rules got 78%, between always small (75.5%) and always large (82%). An embedding router got 82%, but sent 80% of requests to the large model and did not clearly beat a random choice, so I kept the simple rules |
+| How does smart routing work? | The small model starts the answer. If it is not sure of its first word, I stop it and the large model answers. The sure ones lose no time, because the same answer just continues |
+| How do you know routing works? | I fixed the cut-off on 400 questions, then tested once on 600 new ones. It got 84% right, against 85% for always using the large model, with 61% fewer large calls. My keyword rules got 80.5%, no better than random, and an embedding router also failed, so I replaced the rules where I could prove it |
 | What about many more users? | Gateways hold no important state, so more can be added. The models are the real limit, so extra work is refused early |
 | What was the worst bug? | One JSON Schema could crash the gateway. See section 11 |
 

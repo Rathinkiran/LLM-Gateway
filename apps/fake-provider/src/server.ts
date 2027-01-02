@@ -27,6 +27,8 @@ export interface Behaviour {
   chunkDelayMs: number;
   /** Streaming only: drops the connection after this many words. 0 never does. */
   dropAfterChunks: number;
+  /** Streaming only: how sure the model is of its first word, if the request asks for logprobs. null leaves it out. */
+  firstLogprob: number | null;
 }
 
 const HEALTHY: Behaviour = {
@@ -43,6 +45,7 @@ const HEALTHY: Behaviour = {
   brokenJsonNext: 0,
   chunkDelayMs: 0,
   dropAfterChunks: 0,
+  firstLogprob: 0,
 };
 
 const rate = { type: 'number', minimum: 0, maximum: 1 };
@@ -64,6 +67,7 @@ const controlSchema = {
       brokenJsonNext: { type: 'integer', minimum: 0 },
       chunkDelayMs: { type: 'integer', minimum: 0 },
       dropAfterChunks: { type: 'integer', minimum: 0 },
+      firstLogprob: { type: ['number', 'null'], maximum: 0 },
     },
   },
 };
@@ -74,6 +78,7 @@ interface ChatBody {
   max_tokens?: number;
   response_format?: { type?: string };
   stream?: boolean;
+  logprobs?: boolean;
   stream_options?: { include_usage?: boolean };
 }
 
@@ -143,7 +148,7 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
       outcome = 'brokenJson';
     }
     const { delayMs, retryAfterSeconds, completionTokens: wantedTokens, omitUsage } = behaviour;
-    const { chunkDelayMs, dropAfterChunks } = behaviour;
+    const { chunkDelayMs, dropAfterChunks, firstLogprob } = behaviour;
 
     // "close" comes after a finished reply too, so only an unfinished one counts as cancelled.
     const gone = new AbortController();
@@ -216,8 +221,8 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (extra: object) =>
       reply.raw.write(`data: ${JSON.stringify({ ...common, object: 'chat.completion.chunk', ...extra })}\n\n`);
-    const sendDelta = (delta: object, finish: string | null = null) =>
-      send({ choices: [{ index: 0, delta, finish_reason: finish }] });
+    const sendDelta = (delta: object, finish: string | null = null, extra: object = {}) =>
+      send({ choices: [{ index: 0, delta, finish_reason: finish, ...extra }] });
 
     sendDelta({ role: 'assistant', content: '' });
     const words = content.match(/\S+\s*/g) ?? [content];
@@ -232,7 +237,10 @@ export function buildFakeProvider(name = 'fake'): FastifyInstance {
         return;
       }
       // Waits for a slow reader, like a real server does.
-      if (!sendDelta({ content: word })) await once(reply.raw, 'drain', { signal: gone.signal }).catch(() => {});
+      // Like Ollama, only the first word gets a score.
+      const scored = i === 0 && req.body.logprobs && firstLogprob !== null;
+      const score = scored ? { logprobs: { content: [{ token: word, logprob: firstLogprob }] } } : {};
+      if (!sendDelta({ content: word }, null, score)) await once(reply.raw, 'drain', { signal: gone.signal }).catch(() => {});
     }
     sendDelta({}, finishReason);
     if (usage && req.body.stream_options?.include_usage) send({ choices: [], usage });

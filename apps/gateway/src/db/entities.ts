@@ -42,6 +42,11 @@ export class ModelEntity {
   @Column('numeric', { name: 'input_price' }) inputPrice: string;
   @Column('numeric', { name: 'output_price' }) outputPrice: string;
   @Column('boolean') enabled: boolean;
+  /**
+   * How sure a small model must be of its first word to keep the request, as a log probability.
+   * It only fits the model it was measured on. Empty turns the check off.
+   */
+  @Column('double precision', { name: 'min_first_logprob', nullable: true }) minFirstLogprob: number | null;
 }
 
 export type Status = 'success' | 'error';
@@ -80,7 +85,8 @@ export class AttemptEntity {
   /** The server that was called. */
   @Column('text', { nullable: true }) server: string | null;
   @Column('integer', { name: 'attempt_no' }) attemptNo: number;
-  @Column('text') status: Status;
+  /** "unsure" if the model was stopped after its first word, so a larger one could answer. */
+  @Column('text') status: Status | 'unsure';
   @Column('text', { name: 'error_type', nullable: true }) errorType: string | null;
   @Column('integer', { name: 'latency_ms' }) latencyMs: number;
   @Column('integer', { name: 'input_tokens' }) inputTokens: number;

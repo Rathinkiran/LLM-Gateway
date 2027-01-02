@@ -263,6 +263,107 @@ describe('cache, routing and format checks', () => {
     });
   });
 
+  describe('first-word check', () => {
+    const cutOff = (value: number | null) =>
+      stores.db.query(`UPDATE models SET min_first_logprob = $1 WHERE name = 'fake-a'`, [value]);
+    const ask = (body: object = {}) => send({ reasoning_effort: 'none', ...body });
+    const reasons = async () => (await saved()).requests.map((row: any) => row.route_reason);
+    beforeEach(() => cutOff(-0.2));
+    afterAll(() => cutOff(null));
+
+    it.each([false, true])('keeps a sure request on the small model, with stream=%s', async (stream) => {
+      await control('fake-a', { firstLogprob: -0.1 });
+      const res = await ask({ stream });
+      expect([modelOf(res), res.headers.get('x-gateway-fallback')]).toEqual(['fake-a', 'false']);
+      const text = await res.text();
+      expect(stream ? streamed(text) : JSON.parse(text).choices[0].message.content).toBe('Fake answer from fake-a');
+      expect(text).not.toContain('logprob');
+      expect([await calls('fake-a'), await calls('fake-b')]).toEqual([1, 0]);
+      const { requests, attempts } = await saved();
+      expect(requests[0]).toMatchObject({ route_reason: 'first word 90.5% sure', tier: 'small' });
+      expect(requests[0].output_tokens).toBeGreaterThan(0);
+      expect(attempts.map((row: any) => row.status)).toEqual(['success']);
+    });
+
+    it.each([false, true])('stops an unsure small model and uses the large one, with stream=%s', async (stream) => {
+      await control('fake-a', { firstLogprob: -0.5, chunkDelayMs: 50 });
+      const res = await ask({ stream });
+      // Not a fallback: no model failed.
+      expect([modelOf(res), res.headers.get('x-gateway-fallback')]).toEqual(['fake-b', 'false']);
+      const text = await res.text();
+      expect(stream ? streamed(text) : JSON.parse(text).choices[0].message.content).toBe('Fake answer from fake-b');
+      await vi.waitFor(async () => expect((await fakes['fake-a'].inject('/control')).json()).toMatchObject({ cancelled: 1, active: 0 }));
+
+      const { requests, attempts } = await saved();
+      expect(requests[0]).toMatchObject({ route_reason: 'first word 60.7% sure, so large model', tier: 'large', status: 'success' });
+      expect(attempts.map((row: any) => [row.status, row.error_type])).toEqual([
+        ['unsure', null],
+        ['success', null],
+      ]);
+    });
+
+    it('charges an unsure call for its prompt and one word, not for a whole reply', async () => {
+      await stores.db.query(`UPDATE models SET input_price = 0, output_price = 1000 WHERE name = 'fake-a'`);
+      await stores.db.query(`UPDATE models SET input_price = 0, output_price = 0 WHERE name = 'fake-b'`);
+      try {
+        await control('fake-a', { firstLogprob: -0.5 });
+        await ask();
+        // 1,000 USD per million tokens is 0.001 for one.
+        expect(Number((await saved()).requests[0].estimated_cost)).toBe(0.001);
+      } finally {
+        await stores.db.query(`UPDATE models SET input_price = 0.05, output_price = 0.2 WHERE name = 'fake-a'`);
+        await stores.db.query(`UPDATE models SET input_price = 0.1, output_price = 0.4 WHERE name = 'fake-b'`);
+      }
+    });
+
+    it('goes back to the unsure model if the large one fails', async () => {
+      await control('fake-a', { firstLogprob: -0.5 });
+      await control('fake-b', { down: true });
+      const res = await ask();
+      expect([res.status, modelOf(res), res.headers.get('x-gateway-fallback')]).toEqual([200, 'fake-a', 'true']);
+      expect(await reasons()).toEqual(['first word 60.7% sure, so large model; fake-b failed: connection']);
+    });
+
+    it('uses the large model if the small one fails before its first word', async () => {
+      await control('fake-a', { down: true });
+      expect(modelOf(await ask())).toBe('fake-b');
+      expect(await reasons()).toEqual(['first word not checked; fake-a failed: connection']);
+    });
+
+    it('keeps the request on the small model if that gives no score', async () => {
+      await control('fake-a', { firstLogprob: null });
+      expect(modelOf(await ask())).toBe('fake-a');
+      expect(await reasons()).toEqual(['first word without a score']);
+    });
+
+    it('asks no model for a saved answer', async () => {
+      await control('fake-a', { firstLogprob: -0.5 });
+      await ask({ temperature: 0 });
+      const again = await ask({ temperature: 0 });
+      expect([cacheOf(again), modelOf(again)]).toEqual(['hit', 'fake-b']);
+      expect([await calls('fake-a'), await calls('fake-b')]).toEqual([1, 1]);
+    });
+
+    it.each([
+      ['thinking', { reasoning_effort: undefined }],
+      ['JSON', json()],
+      ['logprobs for the app', { logprobs: true }],
+      ['an image', { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] }],
+      ['a named model', { model: 'fake-a' }],
+    ])('is not used for %s', async (_name, body) => {
+      await control('fake-a', { firstLogprob: -0.5 });
+      expect(modelOf(await ask(body))).toBe('fake-a');
+      expect(await reasons()).toEqual([expect.stringMatching(/^(score=|named by app)/)]);
+    });
+
+    it('is not used without a cut-off', async () => {
+      await cutOff(null);
+      await control('fake-a', { firstLogprob: -0.5 });
+      expect(modelOf(await ask())).toBe('fake-a');
+      expect(await reasons()).toEqual(['score=0']);
+    });
+  });
+
   describe('format checks', () => {
     it('repairs a broken answer once, on the same model', async () => {
       await control('fake-a', { brokenJsonNext: 1 });

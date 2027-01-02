@@ -2,7 +2,37 @@
 
 One API between apps and AI models. It uses the OpenAI request format, so an app can switch to it by changing its base URL and API key.
 
-**Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it looks, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
+**Status: built and measured.** Apps have their own API keys, rate limits and monthly budget, shared by every gateway. Each request goes to a small or large model depending on how hard it is, and moves to another model if that one fails. Repeated requests are answered from a private cache, and JSON answers are checked. The gateway keeps answering when either Redis or PostgreSQL is down. The results are below.
+
+**Contents:** [How it works](#how-it-works) · [Results](#results) · [Run it](#run-it) · [Choosing a model](#choosing-a-model) · [Cache](#cache) · [JSON answers](#json-answers) · [Limits](#limits) · [When a model fails](#when-a-model-fails) · [Outages](#when-redis-or-postgresql-is-down) · [Charts](#charts) · [Test](#test) · [What is next](#what-is-next)
+
+## How it works
+
+```
+ App (OpenAI format + API key)
+   |
+   v
+ Check key -> choose models -> saved answer? --yes--> reply
+                                    |
+                                    no
+                                    v
+ For each model, until one gives a valid answer:
+   pick a server -> reserve limits and budget -> take a slot -> call
+                                    |
+                                    v
+ Check JSON -> reply -> save the log in the background
+```
+
+| Part | Used for |
+| --- | --- |
+| NestJS, Fastify, TypeScript | The gateway |
+| Redis with Lua scripts | Limits, budgets, slots, circuit breakers and cache, shared by every gateway |
+| PostgreSQL | Apps, keys, models and logs |
+| BullMQ | Saving logs without making the app wait |
+| Ollama, and a fake provider | Local models, and models that fail on demand for tests |
+| Prometheus and Grafana | Metrics and charts |
+
+The gateways keep no important state themselves, so several can run side by side. [HANDOFF.md](HANDOFF.md) explains each part, the decisions and the problems found on the way.
 
 ## Results
 
@@ -10,7 +40,7 @@ Measured on 2 January 2027 on one Apple M4 Mac with 16 GB of memory. Each result
 
 | Test | Result |
 | --- | --- |
-| Added delay at 400 requests a second | 2.5 ms (P50) and 2.8 ms (P95), against calling the model directly |
+| Added delay at 400 requests a second | 2.6 ms (P50) and 3.2 ms (P95), against calling the model directly |
 | First model down for 22 seconds, at 400 requests a second | All 8,799 requests succeeded, through the second model. P95 rose from 106 ms to 426 ms |
 | The same outage without a second model | 0% succeeded during the outage |
 | Highest rate tried on one gateway, 800 a second | 100% succeeded. P95 rose from about 106 ms to 114 ms |
@@ -30,18 +60,33 @@ LOAD_RPS=400 pnpm load overhead    # or outage-with-fallback, outage-without-fal
 
 ### Is the routing any good?
 
-Two local models (`qwen3.5:4b` and `qwen3.5:9b`) answered 600 public questions with known answers: maths, code, science, general knowledge, news labels and text extraction. 400 were for learning, and 200 were hidden until the end. I compared today's keyword rules with a learning router, which finds the 40 most similar known questions (by embedding) and checks which model did better on them.
+**Yes, for plain questions with thinking off.** There the small model starts the answer, and the gateway looks at how sure it is of its first word. If it is not sure enough, it is stopped and the large model answers.
 
-| On the 200 hidden questions | Right | Sent to the large model | Mean time |
+I tested this with two local models (`qwen3.5:4b` and `qwen3.5:9b`) on 600 public questions with known answers: maths, code, science, general knowledge, news labels and text extraction. The cut-off was chosen on 400 other questions and fixed before these were scored, once.
+
+| On 600 new questions | Right | Sent to the large model |
+| --- | --- | --- |
+| Always small | 80.2% | 0% |
+| Keyword rules | 80.5% | 18% |
+| **First-word check (used)** | **84.0%** | **39%** |
+| Always large | 85.0% | 100% |
+
+- It beat the keyword rules by 3.5 points (95% range 1.3 to 5.7), and a random choice with the same share of large calls by 1.9 points (0.5 to 3.4). Both had to be clearly above zero to pass.
+- It was 1 point below always using the large model (-2.7 to 0.7), with 61% fewer calls to it.
+- The keyword rules were no better than random (-0.6 points, -1.8 to 0.7). They are still used where the check was not tested: JSON, tools, images and thinking.
+
+**It does not save time on this Mac.** I sent 30 of these questions through the running gateway. It made the same choice as the test every time, and sent 10 to the large model. But 16 GB does not hold both models, so a switch reloads one:
+
+| Mean time per question | Always small | Always large | First-word check |
 | --- | --- | --- | --- |
-| Always small | 75.5% | 0% | 3.2 s |
-| Always large | 82.0% | 100% | 5.9 s |
-| Keyword rules (used) | 78.0% | 17% | 4.4 s |
-| Learning router (not used) | 82.0% | 80% | 5.6 s |
+| Ollama keeps 1 model loaded | 2.0 s | 3.6 s | 5.7 s |
+| Ollama may keep 2 loaded | 2.6 s | 4.2 s | 5.8 s |
 
-**The learning router is not in the gateway.** A random choice with the same share of large calls would do almost as well: the router was 1.3 points better, with a 95% range of -0.2 to 2.9. The keyword rules are not proven better than random either (1.4 points, -1.3 to 4.2), but they need no extra model. The two models agree on 85% of the questions (both right or both wrong), so there is little to gain from choosing between them. A bigger gap between the models could change this.
+The gain is fewer calls to the large model, which matters when that model is paid or busy. Time with both models loaded has not been measured.
 
-These results are for these two models and short questions. After seeing the learning questions, and before scoring the hidden ones, I corrected the marking of code answers without quotes, for both models. The code is in [apps/gateway/router-eval/](apps/gateway/router-eval/). The questions are not in the repository because they belong to their datasets: GSM8K, CRUXEval, ARC, MMLU, AG News and SQuAD.
+**What did not work:** on an earlier set of 600 questions (400 to learn from, 200 hidden), a router that looks up the 40 most similar known questions by embedding got 82% right, but sent 80% to the large model. That was not clearly better than random (1.3 points, -0.2 to 2.9), so it is not in the gateway.
+
+These results are for these two models and short questions. Another small model needs its own cut-off. On the earlier set I corrected the marking of code answers without quotes, for both models, before scoring its hidden questions. The code is in [apps/gateway/router-eval/](apps/gateway/router-eval/). The questions are not in the repository because they belong to their datasets: GSM8K, CRUXEval, ARC, MMLU, AG News and SQuAD.
 
 ## Run it
 
@@ -97,7 +142,13 @@ docker compose -f infra/docker-compose.yml exec postgres \
 
 ## Choosing a model
 
-`auto` scores each request and tries models of the right size first, then the others. The candidates are `DEFAULT_MODEL` and `FALLBACK_MODELS`. The score and its reasons are saved in `requests.route_reason`, such as `score=4: code, reasoning`.
+`auto` picks from `DEFAULT_MODEL` and `FALLBACK_MODELS`, in one of two ways. The reason is saved in `requests.route_reason`.
+
+**First-word check.** The small model starts to answer. If it is less sure of its first word than `models.min_first_logprob` (80.6% for `local-4b`), it is stopped and the large model answers, for example `first word 60.7% sure, so large model`. The app never sees the stopped answer, and pays only for its prompt and one word. If the large model fails, the small one answers after all.
+
+It is used for plain text with `"reasoning_effort": "none"`, when the small model has a cut-off and a large model is available. To turn it off, set `min_first_logprob` to `NULL`.
+
+**Keyword rules.** Everything else gets a score, such as `score=4: code, reasoning`. Models of the right size are tried first, then the others.
 
 | Signal | Points |
 | --- | --- |
@@ -107,7 +158,7 @@ docker compose -f infra/docker-compose.yml exec postgres \
 | Needs JSON with nested fields | +1 |
 | Short request to classify or extract | -2 |
 
-A score of 2 or more goes to a `large` model first. They add a little accuracy over always using the small model. See [Is the routing any good?](#is-the-routing-any-good)
+A score of 2 or more goes to a `large` model first. See [Is the routing any good?](#is-the-routing-any-good)
 
 **Several servers:** `models.base_urls` can list more than one server for a model. The gateway takes two healthy ones at random and uses the less busy one. Each server has its own slots and circuit breaker.
 
@@ -147,7 +198,7 @@ Every model call has its own reservation, so a fallback cannot push an app over 
 
 ## When a model fails
 
-`auto` tries `DEFAULT_MODEL`, then each of `FALLBACK_MODELS`. A model that lacks tool support or context length for the request is skipped. If an app names a model, it gets that model or an error, never a different one.
+`auto` tries its models in the order from [Choosing a model](#choosing-a-model). A model that lacks tool support or context length for the request is skipped. If an app names a model, it gets that model or an error, never a different one.
 
 | Failure | What happens |
 | --- | --- |
@@ -202,6 +253,8 @@ All need `authorization: Bearer $ADMIN_API_KEY`.
 | `local-4b` | Ollama, `qwen3.5:4b` | `ollama pull qwen3.5:4b` (3.3 GB) |
 | `local-9b` | Ollama, `qwen3.5:9b` | `ollama pull qwen3.5:9b` (6.6 GB) |
 
+`auto` uses the fake models by default. For the local ones, set `DEFAULT_MODEL=local-4b` and `FALLBACK_MODELS=local-9b` in `.env`.
+
 Run Ollama directly on macOS, not in Docker, so it can use the GPU:
 
 ```bash
@@ -235,6 +288,7 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 | `failNext` | The next N calls return 500 | 200 after a retry, if N is 1 |
 | `chunkDelayMs` | Pause between streamed words | 200 |
 | `dropAfterChunks` | Drops the stream after N words | 200, then an error in the stream |
+| `firstLogprob` | How sure the model is of its first word, from 0 (certain) down. `null` leaves it out | 200 |
 
 `GET /control` shows the current settings and how many calls arrived, and the most handled at once.
 
@@ -246,6 +300,10 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 
 `reliability.spec.ts` covers retries, fallback, streaming, cancellation and outages.
 
+`answers.spec.ts` covers the cache, both ways of choosing a model, JSON checks, load balancing and metrics.
+
+There are 155 tests: 143 for the gateway and 12 for the fake provider. The load tests are separate (`pnpm load`), and so are the routing experiments in [apps/gateway/router-eval/](apps/gateway/router-eval/).
+
 ## Notes
 
 - Prompt text is never stored, only its SHA-256 hash and token count. Cached answers are stored in Redis, and on its disk, for one hour.
@@ -256,3 +314,10 @@ These control `fake-a`. Use port 4002 for `fake-b`. To see fallback, send `{"dow
 - Calls that were running when Redis failed are not in PostgreSQL yet, so they can take an app slightly over its budget during the outage.
 - Logs that wait in memory because both databases are down are lost if the gateway stops.
 - If a gateway crashes during a call, that request's reservation stays charged. This can waste a little budget but never overspends it.
+
+## What is next
+
+- Start everything with one command.
+- Run the tests on every push.
+- A short demo video: switch a model off under load and watch it recover.
+- Test the first-word check with models that are further apart, and for JSON, tools and thinking.
